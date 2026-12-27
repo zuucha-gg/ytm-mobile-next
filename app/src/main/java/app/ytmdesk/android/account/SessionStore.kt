@@ -124,6 +124,9 @@ class SessionStore(context: Context) {
         JSONObject(String(cipher.doFinal(Base64.decode(data, Base64.NO_WRAP)), Charsets.UTF_8))
     }.getOrNull()
     fun hasPrivate(name: String): Boolean = prefs.contains("$name.data") && prefs.contains("$name.iv")
+    @Synchronized fun removePrivate(name: String) {
+        prefs.edit().remove("$name.iv").remove("$name.data").commit()
+    }
     fun restore(api: InnerTube): Boolean = runCatching {
         val json = getPrivate("session") ?: return false
         api.replaceSession(cookie = json.getString("cookie"), visitorData = json.optString("visitor").takeIf(String::isNotBlank),

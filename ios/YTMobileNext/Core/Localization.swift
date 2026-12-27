@@ -138,6 +138,14 @@ public enum L10n {
             .ja: "スマートダウンロード（Wi-Fiのみ）",
             .ko: "스마트 다운로드 (Wi-Fi 전용)",
             .ms: "Muat Turun Pintar (Wi-Fi Sahaja)"
+        ],
+        "nav.discord_rpc": [
+            .zhHans: "Discord 独立状态 (RPC)",
+            .zhHant: "Discord 獨立狀態 (RPC)",
+            .en: "Discord Rich Presence",
+            .ja: "Discord ステータス (RPC)",
+            .ko: "Discord 활동 상태 (RPC)",
+            .ms: "Discord Rich Presence"
         ]
     ]
 }

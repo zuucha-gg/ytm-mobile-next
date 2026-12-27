@@ -2801,6 +2801,95 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                             "集成与同步" -> {
                                 ListeningSettings(vm.listening)
                                 SettingsGroup("Discord 状态") {
+                                    val gatewayStatus by vm.discordGatewayStatus.collectAsStateWithLifecycle()
+                                    val hasGatewayToken by vm.discordGatewayHasToken.collectAsStateWithLifecycle()
+                                    var showPasteTokenDialog by remember { mutableStateOf(false) }
+                                    var pastedToken by remember { mutableStateOf("") }
+                                    val discordTokenLauncher = rememberLauncherForActivityResult(
+                                        ActivityResultContracts.StartActivityForResult()
+                                    ) { result ->
+                                        if (result.resultCode == android.app.Activity.RESULT_OK) {
+                                            val token = result.data?.getStringExtra(app.ytmdesk.android.connect.DiscordLoginActivity.EXTRA_TOKEN).orEmpty()
+                                            if (vm.saveDiscordGatewayToken(token)) {
+                                                update { it.copy(discordStandalone = true) }
+                                                android.widget.Toast.makeText(context, strings("已保存 Discord Token"), android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                    SettingsSwitch("手机独立 Discord 状态（无需电脑）", options.discordStandalone) { enabled ->
+                                        update { it.copy(discordStandalone = enabled) }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    ) {
+                                        Text(
+                                            gatewayStatus,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            color = if (gatewayStatus == app.ytmdesk.android.connect.DiscordGatewayPresence.STATUS_AUTH_INVALID)
+                                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    Text("直连 Discord Gateway 独立发布手机 Listening 状态，无需配对电脑或安装 Discord 客户端。", color = Muted, fontSize = 13.sp)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(onClick = {
+                                            discordTokenLauncher.launch(Intent(context, app.ytmdesk.android.connect.DiscordLoginActivity::class.java))
+                                        }) {
+                                            Text("登录 Discord 获取 Token")
+                                        }
+                                        TextButton(onClick = {
+                                            pastedToken = ""
+                                            showPasteTokenDialog = true
+                                        }) {
+                                            Text("手动粘贴 Token")
+                                        }
+                                        if (hasGatewayToken) {
+                                            TextButton(onClick = {
+                                                vm.clearDiscordGatewayToken()
+                                                update { it.copy(discordStandalone = false) }
+                                                android.widget.Toast.makeText(context, strings("已清除 Discord Token"), android.widget.Toast.LENGTH_SHORT).show()
+                                            }) {
+                                                Text("清除 Token", color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+                                    if (showPasteTokenDialog) {
+                                        AlertDialog(
+                                            onDismissRequest = { showPasteTokenDialog = false },
+                                            title = { Text("手动粘贴 Token") },
+                                            text = {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text("Token 仅加密保存在本机，不会包含在备份导出文件中。", color = Muted, fontSize = 12.sp)
+                                                    OutlinedTextField(
+                                                        value = pastedToken,
+                                                        onValueChange = { pastedToken = it },
+                                                        label = { Text("Discord Token") },
+                                                        singleLine = true,
+                                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
+                                            },
+                                            confirmButton = {
+                                                TextButton(onClick = {
+                                                    if (vm.saveDiscordGatewayToken(pastedToken)) {
+                                                        showPasteTokenDialog = false
+                                                        pastedToken = ""
+                                                        update { it.copy(discordStandalone = true) }
+                                                        android.widget.Toast.makeText(context, strings("已保存 Discord Token"), android.widget.Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        android.widget.Toast.makeText(context, strings("Token 格式无效"), android.widget.Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }) { Text("保存") }
+                                            },
+                                            dismissButton = {
+                                                TextButton(onClick = { showPasteTokenDialog = false }) { Text("取消") }
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
                                     val discord = vm.discordAuthorization
                                     val authorization by discord.status.collectAsStateWithLifecycle()
                                     val awaiting = authorization.phase == DiscordAuthorization.Phase.AWAITING

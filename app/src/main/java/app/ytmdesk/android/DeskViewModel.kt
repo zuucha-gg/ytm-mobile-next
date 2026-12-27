@@ -120,6 +120,10 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal val quality = desk.quality
     internal val listening = desk.listening
     internal val presenceStatus = desk.presence.status
+    internal val discordGatewayStatus = desk.discordGateway.status
+    internal val discordGatewayHasToken = desk.discordGateway.hasToken
+    internal fun saveDiscordGatewayToken(token: String): Boolean = desk.discordGateway.saveToken(token)
+    internal fun clearDiscordGatewayToken() = desk.discordGateway.clearToken()
     internal val discordAuthorization = desk.discordAuthorization
     internal val translator = desk.translator
     internal val translated = MutableStateFlow<LyricsTranslation?>(null)

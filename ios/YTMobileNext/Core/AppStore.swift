@@ -21,6 +21,7 @@ public final class AppStore: ObservableObject {
     public let connect = ConnectClient()
     public let listenTogether = ListenTogetherClient()
     public let scrobble = ScrobbleManager()
+    public let discordRPC = DiscordRPCManager()
 
     // MARK: - Published Playback State
 
@@ -168,6 +169,13 @@ public final class AppStore: ObservableObject {
             }
             .store(in: &cancellables)
 
+        audio.$currentTrack
+            .sink { [weak self] track in
+                guard let self else { return }
+                self.syncDiscordRPC(track: track, useOverrideTrack: true)
+            }
+            .store(in: &cancellables)
+
         audio.$isPlaying
             .sink { [weak self] playing in
                 guard let self else { return }
@@ -177,12 +185,14 @@ public final class AppStore: ObservableObject {
                     position: self.position,
                     isPlaying: playing
                 )
+                self.syncDiscordRPC(isPlaying: playing)
             }
             .store(in: &cancellables)
 
         audio.$position
             .sink { [weak self] pos in
                 guard let self, let track = self.currentTrack, self.isPlaying else { return }
+                self.syncDiscordRPC(position: pos)
                 if pos >= 30.0 && self.recordedHistoryTrackId != track.id {
                     self.recordedHistoryTrackId = track.id
                     let dur = self.duration > 0 ? self.duration : (track.durationSeconds ?? 180)
@@ -200,6 +210,7 @@ public final class AppStore: ObservableObject {
                 rate: Float(self.effects.playbackSpeed),
                 volume: self.effects.effectiveVolumeMultiplier
             )
+            self.syncDiscordRPC()
         }
         effects.onSleepTimerFired = { [weak self] in
             self?.audio.pause()
@@ -242,6 +253,12 @@ public final class AppStore: ObservableObject {
             .store(in: &cancellables)
 
         offline.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        discordRPC.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }
@@ -528,6 +545,26 @@ public final class AppStore: ObservableObject {
 
     public func seek(to time: TimeInterval) {
         audio.seek(to: time)
+        syncDiscordRPC(position: time)
+    }
+
+    private func syncDiscordRPC(
+        track: Track? = nil,
+        useOverrideTrack: Bool = false,
+        position: TimeInterval? = nil,
+        isPlaying: Bool? = nil
+    ) {
+        let activeTrack = useOverrideTrack ? track : currentTrack
+        let activePos = position ?? self.position
+        let activePlaying = isPlaying ?? self.isPlaying
+        let activeDur = duration > 0 ? duration : (activeTrack?.durationSeconds ?? 0)
+        discordRPC.update(
+            track: activeTrack,
+            position: activePos,
+            duration: activeDur,
+            isPlaying: activePlaying,
+            rate: effects.playbackSpeed
+        )
     }
 
     public func toggleShuffle() {

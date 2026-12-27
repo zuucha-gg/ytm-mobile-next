@@ -109,6 +109,7 @@ class DeskApplication : Application(), SingletonImageLoader.Factory {
     internal val equalizer by lazy { app.ytmdesk.android.playback.DeskEqualizer(this) }
     internal val musicHaptics by lazy { MusicHaptics(this) }
     internal val presence by lazy { app.ytmdesk.android.connect.DesktopPresence(this) }
+    internal val discordGateway by lazy { app.ytmdesk.android.connect.DiscordGatewayPresence(this) }
     internal val discordAuthorization by lazy { app.ytmdesk.android.connect.DiscordAuthorization() }
     internal val quality = kotlinx.coroutines.flow.MutableStateFlow<app.ytmdesk.android.playback.AudioQuality?>(null)
     internal val resolvedAudio = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)

@@ -588,6 +588,9 @@ class PlaybackService : MediaLibraryService() {
                 updateHaptics()
                 timeline.reschedule()
                 syncFloatingClock()
+                if (desk.preferences.state.value.discordStandalone) {
+                    desk.discordGateway.update(player, force = true)
+                }
                 val cur = player.currentMediaItem
                 val curTitle = cur?.let {
                     app.ytmdesk.android.catalog.OriginalTitleResolver.applyCachedTitle(
@@ -612,11 +615,18 @@ class PlaybackService : MediaLibraryService() {
                 if (playbackState == Player.STATE_READY) {
                     hadReadyForCurrentTrack = true
                     syncFloatingClock()
+                    if (desk.preferences.state.value.discordStandalone) {
+                        desk.discordGateway.update(player, force = true)
+                    }
                 } else if (playbackState == Player.STATE_BUFFERING) {
                     if (hadReadyForCurrentTrack && player.playWhenReady && player.currentPosition > 0L && !desk.isOfflineNow()) {
                         desk.reportPlaybackRebuffer()
                     }
                     syncFloatingClock()
+                } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    if (desk.preferences.state.value.discordStandalone) {
+                        desk.discordGateway.update(player, force = true)
+                    }
                 }
             }
 
@@ -625,6 +635,9 @@ class PlaybackService : MediaLibraryService() {
             override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
                 timeline.reschedule()
                 syncFloatingClock()
+                if (desk.preferences.state.value.discordStandalone) {
+                    desk.discordGateway.update(player, force = true)
+                }
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -634,6 +647,9 @@ class PlaybackService : MediaLibraryService() {
                 timeline.reschedule()
                 desk.listening.pause()
                 syncFloatingClock()
+                if (desk.preferences.state.value.discordStandalone) {
+                    desk.discordGateway.update(player, force = true)
+                }
                 val cur = player.currentMediaItem
                 if (cur != null) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
@@ -692,6 +708,9 @@ class PlaybackService : MediaLibraryService() {
                 hadReadyForCurrentTrack = false
                 playbackTransition.value++
                 refreshTimeline()
+                if (desk.preferences.state.value.discordStandalone) {
+                    desk.discordGateway.update(player, force = true)
+                }
                 if (mediaItem != null && desk.isOfflineNow() && player.playWhenReady &&
                     !desk.isTrackPlayableOffline(mediaItem.mediaId) && !offlineSkipping
                 ) {
@@ -844,9 +863,29 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch {
+            desk.preferences.state.map {
+                listOf(
+                    it.discordStandalone,
+                    it.discordLine1,
+                    it.discordLine2,
+                    it.discordLine3,
+                    it.discordShowCover,
+                    it.discordShowProgress,
+                    it.discordHideDetails,
+                )
+            }.distinctUntilChanged().collectLatest {
+                val standalone = desk.preferences.state.value.discordStandalone
+                if (standalone) {
+                    desk.discordGateway.update(player, force = true)
+                } else {
+                    desk.discordGateway.stop()
+                }
+            }
+        }
+        scope.launch {
             combine(playing, desk.preferences.state, desk.listening.status) { isPlaying, options, history ->
                 Triple(isPlaying && options.sponsorBlock, isPlaying && history.connected.isNotEmpty(),
-                    options.discordRelay || history.pending > 0)
+                    options.discordRelay || options.discordStandalone || history.pending > 0)
             }.distinctUntilChanged().collectLatest { (skip, record, background) ->
                 if (!skip) sponsor.cancelLookup()
                 if (!skip && !record && !background) return@collectLatest
@@ -857,7 +896,12 @@ class PlaybackService : MediaLibraryService() {
                         if (record) desk.listening.update(scope, player, item)
                     }
                     desk.listening.flush(scope)
-                    if (desk.preferences.state.value.discordRelay) desk.presence.update(scope, player)
+                    val curOpts = desk.preferences.state.value
+                    if (curOpts.discordStandalone) {
+                        desk.discordGateway.update(player)
+                    } else if (curOpts.discordRelay) {
+                        desk.presence.update(scope, player)
+                    }
                     delay(if (player.isPlaying && (skip || record)) 500 else 1200)
                 }
             }
@@ -1263,6 +1307,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         scope.cancel()
         val desk = application as DeskApplication
+        desk.discordGateway.stop()
         desk.musicHaptics.stop()
         desk.musicHaptics.offlineTimelineActive.value = false
         desk.quality.value = null

@@ -351,6 +351,22 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                DiscordSettingsView(discord: store.discordRPC)
+            } label: {
+                HStack {
+                    Label(store.t("nav.discord_rpc"), systemImage: "gamecontroller")
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    if store.discordRPC.enabled {
+                        Text(store.discordRPC.statusText)
+                            .font(.caption)
+                            .foregroundStyle(store.discordRPC.isConnected ? palette.tertiary : palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            NavigationLink {
                 ListeningRecapView()
             } label: {
                 Label(store.t("nav.recap"), systemImage: "chart.bar.xaxis")

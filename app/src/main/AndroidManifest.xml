@@ -22,6 +22,7 @@
         </activity>
         <activity android:name=".account.LoginActivity" android:exported="false" />
         <activity android:name=".lyrics.LyricsAuthActivity" android:exported="false" />
+        <activity android:name=".connect.DiscordLoginActivity" android:exported="false" />
         <activity android:name=".connect.DiscordAuthorizationActivity" android:exported="true" android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

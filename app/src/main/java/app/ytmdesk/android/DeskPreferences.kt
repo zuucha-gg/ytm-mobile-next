@@ -18,6 +18,7 @@ internal data class DeskOptions(
     val autoDesktopLyricsSync: Boolean = true,
             val shareMobileLibrary: Boolean = false,
     val discordRelay: Boolean = false,
+    val discordStandalone: Boolean = false,
     val musicAdFilter: Boolean = false,
     val sponsorBlock: Boolean = false,
     val phoneVolume: Float = 1f,
@@ -133,6 +134,7 @@ internal class DeskPreferences(context: Context) {
         autoDesktopLyricsSync = prefs.getBoolean("autoDesktopLyricsSync", true),
             shareMobileLibrary = prefs.getBoolean("shareMobileLibrary", false),
         discordRelay = prefs.getBoolean("discordRelay", false),
+        discordStandalone = prefs.getBoolean("discordStandalone", false),
         musicAdFilter = prefs.getBoolean("musicAdFilter", false),
         sponsorBlock = prefs.getBoolean("sponsorBlock", false),
         phoneVolume = prefs.getFloat("phoneVolume", 1f).coerceIn(0f, 1f),
@@ -287,6 +289,7 @@ internal class DeskPreferences(context: Context) {
             .putBoolean("autoDesktopLyricsSync", options.autoDesktopLyricsSync)
             .putBoolean("shareMobileLibrary", options.shareMobileLibrary)
             .putBoolean("discordRelay", options.discordRelay)
+            .putBoolean("discordStandalone", options.discordStandalone)
             .putBoolean("musicAdFilter", options.musicAdFilter)
             .putBoolean("sponsorBlock", options.sponsorBlock)
             .putFloat("phoneVolume", options.phoneVolume)
