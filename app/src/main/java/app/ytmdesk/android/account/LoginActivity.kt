@@ -25,6 +25,9 @@ import app.ytmdesk.android.ui.DeskLanguage
 import app.ytmdesk.android.ui.DeskStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -38,6 +41,7 @@ class LoginActivity : ComponentActivity() {
     private var lastStage: String? = null
     private var failedNavigation = false
     private var savingSession = false
+    private var cookiePollJob: Job? = null
     private val strings by lazy { DeskStrings.load(this, DeskLanguage.load(this)) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,7 +123,8 @@ class LoginActivity : ComponentActivity() {
             if (stage != lastStage) Diagnostics.record("account.login.page_started", operation = stage)
             lastStage = stage
             save.isEnabled = stage == "music"
-            status.text = strings(if (stage == "music") "已进入 YouTube Music，登录完成后可保存。" else "请在 Google 页面完成账号验证。")
+            status.text = strings(if (stage == "music") "已进入 YouTube Music，正在自动检测登录状态…" else "请在 Google 页面完成账号验证，完成后将自动同步。")
+            if (stage == "music") startAutoCookiePoll() else stopAutoCookiePoll()
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -128,9 +133,11 @@ class LoginActivity : ComponentActivity() {
             if (uri.host == MUSIC_HOST && !savingSession) {
                 val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
                 if (hasSupportedLoginCookie(cookie)) {
+                    stopAutoCookiePoll()
                     saveSession()
                     return
                 }
+                startAutoCookiePoll()
             }
             if (uri.host != "accounts.google.com") return
             if (uri.pathSegments.any { it in setOf("rejected", "deniedsigninrejected", "disallowed_useragent") }) {
@@ -165,7 +172,28 @@ class LoginActivity : ComponentActivity() {
         }
     }
 
+    private fun startAutoCookiePoll() {
+        if (cookiePollJob?.isActive == true || savingSession) return
+        cookiePollJob = lifecycleScope.launch {
+            while (isActive && !savingSession && !failedNavigation) {
+                val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+                if (hasSupportedLoginCookie(cookie)) {
+                    status.text = strings("登录成功，正在自动同步…")
+                    saveSession()
+                    break
+                }
+                delay(600)
+            }
+        }
+    }
+
+    private fun stopAutoCookiePoll() {
+        cookiePollJob?.cancel()
+        cookiePollJob = null
+    }
+
     private fun pageFailed(message: String) {
+        stopAutoCookiePoll()
         failedNavigation = true
         save.isEnabled = false
         status.text = message

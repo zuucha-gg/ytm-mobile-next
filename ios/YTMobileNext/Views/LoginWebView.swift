@@ -31,6 +31,10 @@ struct LoginSheetView: View {
                     ProgressView("正在加载登录页面...")
                         .padding(16)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else if didCaptureLogin {
+                    ProgressView("登录成功，正在自动同步...")
+                        .padding(16)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
             .navigationTitle(asGuestUntilMidnight ? "一次性访客登录" : "登录 YouTube Music")
@@ -93,9 +97,30 @@ struct LoginWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let parent: LoginWebView
         private var captured = false
+        private var pollTimer: Timer?
 
         init(parent: LoginWebView) {
             self.parent = parent
+        }
+
+        deinit {
+            pollTimer?.invalidate()
+        }
+
+        private func startAutoCookiePoll(for webView: WKWebView) {
+            guard !captured, pollTimer == nil else { return }
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self, weak webView] timer in
+                guard let self, let webView, !self.captured else {
+                    timer.invalidate()
+                    return
+                }
+                self.inspectCookies(in: webView, forceEmit: false)
+            }
+        }
+
+        private func stopAutoCookiePoll() {
+            pollTimer?.invalidate()
+            pollTimer = nil
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -111,10 +136,14 @@ struct LoginWebView: UIViewRepresentable {
             let host = webView.url?.host?.lowercased() ?? ""
             if host.contains("music.youtube.com") || host.contains("youtube.com") {
                 inspectCookies(in: webView, forceEmit: false)
+                startAutoCookiePoll(for: webView)
+            } else {
+                stopAutoCookiePoll()
             }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            stopAutoCookiePoll()
             DispatchQueue.main.async {
                 self.parent.isLoading = false
             }
@@ -158,6 +187,7 @@ struct LoginWebView: UIViewRepresentable {
                 guard !header.isEmpty else { return }
                 self.captured = true
                 DispatchQueue.main.async {
+                    self.stopAutoCookiePoll()
                     self.parent.onCookiesCaptured(header)
                 }
             }

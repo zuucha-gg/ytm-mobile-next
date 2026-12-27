@@ -935,6 +935,7 @@ public final class AppStore: ObservableObject {
     }
 
     public func signOut() async {
+        await LoginWebView.clearWebCookies()
         await client.clearCookie()
         clearGuestExpiryState()
         signedIn = false
