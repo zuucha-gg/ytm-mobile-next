@@ -51,7 +51,22 @@ struct HomeView: View {
                 .padding(.bottom, 108)
             }
             .background(palette.background.ignoresSafeArea())
-            .navigationTitle("首页")
+            .navigationTitle(store.t("tab.home"))
+            .toolbar {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    NavigationLink {
+                        ExploreView()
+                    } label: {
+                        Image(systemName: "safari")
+                    }
+
+                    NavigationLink {
+                        ListeningRecapView()
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                    }
+                }
+            }
             .refreshable {
                 if selectedMoodId == "all" {
                     await store.loadHome(force: true)
@@ -60,7 +75,11 @@ struct HomeView: View {
                 }
             }
             .navigationDestination(for: PlaylistSummary.self) { summary in
-                CollectionDetailView(summary: summary)
+                if summary.isArtist {
+                    ArtistDetailView(summary: summary)
+                } else {
+                    CollectionDetailView(summary: summary)
+                }
             }
         }
     }

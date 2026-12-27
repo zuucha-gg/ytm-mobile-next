@@ -212,6 +212,7 @@ public struct LyricLine: Identifiable, Codable, Hashable, Sendable {
     public let time: TimeInterval
     public let text: String
     public let translation: String?
+    public let romaji: String?
     public let isInterlude: Bool
 
     public init(
@@ -219,13 +220,88 @@ public struct LyricLine: Identifiable, Codable, Hashable, Sendable {
         time: TimeInterval,
         text: String,
         translation: String? = nil,
+        romaji: String? = nil,
         isInterlude: Bool = false
     ) {
         self.id = id ?? "\(Int(time * 1000))_\(text.hashValue)"
         self.time = time
         self.text = text
         self.translation = translation
+        self.romaji = romaji
         self.isInterlude = isInterlude
+    }
+}
+
+public enum LyricSource: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto
+    case amll
+    case kugou
+    case betterLyrics
+    case unison
+    case lrclib
+    case youtubeNative
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "自动优选"
+        case .amll: return "AMLL TTML"
+        case .kugou: return "酷狗 KRC"
+        case .betterLyrics: return "Better Lyrics"
+        case .unison: return "Unison / 网易云"
+        case .lrclib: return "LRCLIB"
+        case .youtubeNative: return "YouTube 原生"
+        }
+    }
+}
+
+public struct LyricTimingOverride: Codable, Hashable, Sendable {
+    public var globalOffsetMs: Int
+    public var lineOffsetsMs: [String: Int]
+
+    public init(globalOffsetMs: Int = 0, lineOffsetsMs: [String: Int] = [:]) {
+        self.globalOffsetMs = globalOffsetMs
+        self.lineOffsetsMs = lineOffsetsMs
+    }
+
+    public func effectiveTime(for line: LyricLine) -> TimeInterval {
+        let totalMs = globalOffsetMs + (lineOffsetsMs[line.id] ?? 0)
+        return max(0, line.time + Double(totalMs) / 1000.0)
+    }
+
+    public var isDefault: Bool {
+        globalOffsetMs == 0 && lineOffsetsMs.values.allSatisfy { $0 == 0 }
+    }
+}
+
+public struct CachedLyricsEntry: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let trackId: String
+    public let title: String
+    public let artist: String
+    public let source: String
+    public let lineCount: Int
+    public let byteSize: Int64
+    public let updatedAt: Date
+
+    public init(
+        trackId: String,
+        title: String,
+        artist: String,
+        source: String,
+        lineCount: Int,
+        byteSize: Int64,
+        updatedAt: Date
+    ) {
+        self.id = trackId
+        self.trackId = trackId
+        self.title = title
+        self.artist = artist
+        self.source = source
+        self.lineCount = lineCount
+        self.byteSize = byteSize
+        self.updatedAt = updatedAt
     }
 }
 
@@ -254,6 +330,13 @@ public struct LyricsData: Codable, Hashable, Sendable {
         lines.contains { line in
             guard let t = line.translation else { return false }
             return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    public var hasRomaji: Bool {
+        lines.contains { line in
+            guard let r = line.romaji else { return false }
+            return !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 }

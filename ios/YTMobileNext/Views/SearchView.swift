@@ -89,7 +89,11 @@ struct SearchView: View {
                 }
             }
             .navigationDestination(for: PlaylistSummary.self) { summary in
-                CollectionDetailView(summary: summary)
+                if summary.isArtist {
+                    ArtistDetailView(summary: summary)
+                } else {
+                    CollectionDetailView(summary: summary)
+                }
             }
         }
     }

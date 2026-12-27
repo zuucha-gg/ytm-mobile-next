@@ -27,22 +27,68 @@ public enum YTMClientError: LocalizedError, Sendable {
 public actor YTMClient {
     private static let cookieDefaultsKey = "ytm_mobile_next_cookie"
     private static let authUserDefaultsKey = "ytm_mobile_next_auth_user"
+    private static let proxyDefaultsKey = "ytm_mobile_next_proxy_config"
     private static let musicOrigin = "https://music.youtube.com"
     private static let youtubeOrigin = "https://www.youtube.com"
 
-    private let session: URLSession
+    private var session: URLSession
+    private var proxyConfig: ProxyConfig
     private var cookie: String
     private var authUser: String
     private var visitorData: String?
 
     public init() {
+        let savedProxy: ProxyConfig
+        if let data = UserDefaults.standard.data(forKey: Self.proxyDefaultsKey),
+           let decoded = try? JSONDecoder().decode(ProxyConfig.self, from: data) {
+            savedProxy = decoded
+        } else {
+            savedProxy = ProxyConfig()
+        }
+        self.proxyConfig = savedProxy
+        self.session = Self.makeSession(proxy: savedProxy)
+        self.cookie = UserDefaults.standard.string(forKey: Self.cookieDefaultsKey) ?? ""
+        self.authUser = UserDefaults.standard.string(forKey: Self.authUserDefaultsKey) ?? "0"
+    }
+
+    private static func makeSession(proxy: ProxyConfig) -> URLSession {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 45
         config.httpShouldSetCookies = false
-        self.session = URLSession(configuration: config)
-        self.cookie = UserDefaults.standard.string(forKey: Self.cookieDefaultsKey) ?? ""
-        self.authUser = UserDefaults.standard.string(forKey: Self.authUserDefaultsKey) ?? "0"
+        if proxy.isValid {
+            let trimmedHost = proxy.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch proxy.type {
+            case .http:
+                config.connectionProxyDictionary = [
+                    "HTTPEnable": 1,
+                    "HTTPProxy": trimmedHost,
+                    "HTTPPort": proxy.port,
+                    "HTTPSEnable": 1,
+                    "HTTPSProxy": trimmedHost,
+                    "HTTPSPort": proxy.port
+                ]
+            case .socks5:
+                config.connectionProxyDictionary = [
+                    "SOCKSEnable": 1,
+                    "SOCKSProxy": trimmedHost,
+                    "SOCKSPort": proxy.port
+                ]
+            }
+        }
+        return URLSession(configuration: config)
+    }
+
+    public func currentProxyConfig() -> ProxyConfig {
+        proxyConfig
+    }
+
+    public func setProxyConfig(_ config: ProxyConfig) {
+        self.proxyConfig = config
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: Self.proxyDefaultsKey)
+        }
+        self.session = Self.makeSession(proxy: config)
     }
 
     public var isSignedIn: Bool {
@@ -358,6 +404,103 @@ public actor YTMClient {
         )
         let parsed = try parseCatalogJSON(data, preserveShelves: false)
         return parsed.collections
+    }
+
+    public func fetchExplore() async throws -> [HomeShelf] {
+        let data = try await browseRequest(
+            browseId: "FEmusic_explore",
+            params: nil,
+            continuation: nil,
+            authenticated: isSignedIn
+        )
+        let parsed = try parseCatalogJSON(data, preserveShelves: true)
+        if !parsed.shelves.isEmpty {
+            return parsed.shelves
+        }
+        var shelves: [HomeShelf] = []
+        if !parsed.tracks.isEmpty {
+            shelves.append(HomeShelf(id: "explore_tracks", title: "热门单曲", items: parsed.tracks.map(HomeItem.fromTrack)))
+        }
+        if !parsed.collections.isEmpty {
+            shelves.append(HomeShelf(id: "explore_collections", title: "排行榜与精选", items: parsed.collections.map(HomeItem.fromCollection)))
+        }
+        return shelves
+    }
+
+    public func fetchYouTubeLyrics(videoId: String) async throws -> LyricsData? {
+        let nextPayload: [String: Any] = [
+            "context": webRemixContext(),
+            "videoId": videoId
+        ]
+        let nextData = try await postInnerTube(
+            baseURL: Self.musicOrigin,
+            path: "/youtubei/v1/next?prettyPrint=false",
+            payload: nextPayload,
+            authenticated: isSignedIn
+        )
+        let nextRoot = try parseJSONObject(nextData)
+        guard let lyricsBrowseId = findLyricsBrowseId(in: nextRoot), !lyricsBrowseId.isEmpty else {
+            return nil
+        }
+
+        let browseData = try await browseRequest(
+            browseId: lyricsBrowseId,
+            params: nil,
+            continuation: nil,
+            authenticated: isSignedIn
+        )
+        let browseRoot = try parseJSONObject(browseData)
+        guard let shelf = findFirstDict(in: browseRoot, key: "musicDescriptionShelfRenderer") else {
+            return nil
+        }
+        let rawText = extractText(shelf["description"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawText.isEmpty else { return nil }
+
+        let rawLines = rawText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !rawLines.isEmpty else { return nil }
+
+        let lines = rawLines.enumerated().map { idx, text in
+            LyricLine(id: "yt_\(idx)", time: Double(idx) * 3.0, text: text)
+        }
+        return LyricsData(
+            trackId: videoId,
+            lines: lines,
+            isSynced: false,
+            source: "YouTube Native",
+            plainText: rawText
+        )
+    }
+
+    private func findLyricsBrowseId(in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let tab = dict["tabRenderer"] as? [String: Any],
+               let endpoint = tab["endpoint"] as? [String: Any],
+               let browse = endpoint["browseEndpoint"] as? [String: Any],
+               let browseId = browse["browseId"] as? String,
+               browseId.hasPrefix("MPLYt") {
+                return browseId
+            }
+            if let browse = dict["browseEndpoint"] as? [String: Any],
+               let browseId = browse["browseId"] as? String,
+               browseId.hasPrefix("MPLYt") {
+                return browseId
+            }
+            for value in dict.values {
+                if let hit = findLyricsBrowseId(in: value) {
+                    return hit
+                }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let hit = findLyricsBrowseId(in: item) {
+                    return hit
+                }
+            }
+        }
+        return nil
     }
 
     public func fetchAccountProfile() async throws -> AccountProfile {

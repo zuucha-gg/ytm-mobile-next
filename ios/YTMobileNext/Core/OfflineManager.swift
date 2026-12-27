@@ -6,9 +6,25 @@ public final class OfflineManager: ObservableObject {
     @Published public private(set) var downloadedIds: Set<String> = []
     @Published public private(set) var favorites: [Track] = []
     @Published public private(set) var recents: [Track] = []
+    @Published public private(set) var localPlaylists: [LocalPlaylist] = []
+    @Published public private(set) var listeningHistory: [ListeningRecord] = []
     @Published public private(set) var snapshot: OfflineLibrarySnapshot = OfflineLibrarySnapshot()
     @Published public private(set) var batchProgress: BatchDownloadProgress = BatchDownloadProgress()
     @Published public private(set) var activeDownloadIds: Set<String> = []
+    @Published public var smartDownloadsEnabled: Bool = false {
+        didSet {
+            UserDefaults.standard.set(smartDownloadsEnabled, forKey: Self.smartEnabledKey)
+        }
+    }
+    @Published public var smartDownloadsCap: Int = 100 {
+        didSet {
+            UserDefaults.standard.set(smartDownloadsCap, forKey: Self.smartCapKey)
+        }
+    }
+    @Published public private(set) var smartCachedIds: [String] = []
+
+    private static let smartEnabledKey = "ytm_mobile_next_smart_dl_enabled"
+    private static let smartCapKey = "ytm_mobile_next_smart_dl_cap"
 
     private let fileManager = FileManager.default
     private let baseDirectory: URL
@@ -18,8 +34,12 @@ public final class OfflineManager: ObservableObject {
     private let snapshotURL: URL
     private let favoritesURL: URL
     private let recentsURL: URL
+    private let localPlaylistsURL: URL
+    private let listeningHistoryURL: URL
+    private let smartIdsURL: URL
 
     private var batchTask: Task<Void, Never>?
+    private var smartDownloadTask: Task<Void, Never>?
 
     public init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -30,6 +50,15 @@ public final class OfflineManager: ObservableObject {
         self.snapshotURL = docs.appendingPathComponent("offline_library_snapshot.json")
         self.favoritesURL = docs.appendingPathComponent("favorites.json")
         self.recentsURL = docs.appendingPathComponent("recents.json")
+        self.localPlaylistsURL = docs.appendingPathComponent("local_playlists.json")
+        self.listeningHistoryURL = docs.appendingPathComponent("listening_history.json")
+        self.smartIdsURL = docs.appendingPathComponent("smart_cached_ids.json")
+
+        self.smartDownloadsEnabled = UserDefaults.standard.bool(forKey: Self.smartEnabledKey)
+        let savedCap = UserDefaults.standard.integer(forKey: Self.smartCapKey)
+        if [50, 100, 200, 500].contains(savedCap) {
+            self.smartDownloadsCap = savedCap
+        }
 
         ensureDirectories()
         loadInitialState()
@@ -50,6 +79,15 @@ public final class OfflineManager: ObservableObject {
         }
         if let loadedRecents: [Track] = decodeJSON(from: recentsURL) {
             self.recents = loadedRecents
+        }
+        if let loadedPlaylists: [LocalPlaylist] = decodeJSON(from: localPlaylistsURL) {
+            self.localPlaylists = loadedPlaylists
+        }
+        if let loadedHistory: [ListeningRecord] = decodeJSON(from: listeningHistoryURL) {
+            self.listeningHistory = loadedHistory
+        }
+        if let loadedSmart: [String] = decodeJSON(from: smartIdsURL) {
+            self.smartCachedIds = loadedSmart
         }
         refreshDownloadedIds()
     }
@@ -285,6 +323,171 @@ public final class OfflineManager: ObservableObject {
     public func loadCachedLyrics(for trackId: String) -> LyricsData? {
         let file = lyricsDirectory.appendingPathComponent("\(sanitizedId(trackId)).json")
         return decodeJSON(from: file)
+    }
+
+    public func listCachedLyrics() -> [CachedLyricsEntry] {
+        guard let items = try? fileManager.contentsOfDirectory(
+            at: lyricsDirectory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
+        ) else {
+            return []
+        }
+        var entries: [CachedLyricsEntry] = []
+        for url in items where url.pathExtension.lowercased() == "json" {
+            guard let lyrics: LyricsData = decodeJSON(from: url) else { continue }
+            let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            let updatedAt = vals?.contentModificationDate ?? Date()
+            let knownTrack = snapshot.downloadedTracks[lyrics.trackId]
+                ?? favorites.first(where: { $0.id == lyrics.trackId })
+                ?? recents.first(where: { $0.id == lyrics.trackId })
+            entries.append(
+                CachedLyricsEntry(
+                    trackId: lyrics.trackId,
+                    title: knownTrack?.title ?? lyrics.trackId,
+                    artist: knownTrack?.displayArtist ?? "",
+                    source: lyrics.source,
+                    lineCount: lyrics.lines.count,
+                    byteSize: size,
+                    updatedAt: updatedAt
+                )
+            )
+        }
+        return entries.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    public func totalLyricsCacheBytes() -> Int64 {
+        guard let items = try? fileManager.contentsOfDirectory(at: lyricsDirectory, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for item in items {
+            if let size = try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    public func deleteCachedLyrics(trackId: String) {
+        let file = lyricsDirectory.appendingPathComponent("\(sanitizedId(trackId)).json")
+        try? fileManager.removeItem(at: file)
+    }
+
+    public func clearAllCachedLyrics() {
+        if let items = try? fileManager.contentsOfDirectory(at: lyricsDirectory, includingPropertiesForKeys: nil) {
+            for item in items {
+                try? fileManager.removeItem(at: item)
+            }
+        }
+    }
+
+    // MARK: - Local Playlists & Listening History
+
+    @discardableResult
+    public func createLocalPlaylist(title: String, subtitle: String = "", tracks: [Track] = []) -> LocalPlaylist {
+        let playlist = LocalPlaylist(title: title, subtitle: subtitle, tracks: tracks)
+        localPlaylists.insert(playlist, at: 0)
+        encodeJSON(localPlaylists, to: localPlaylistsURL)
+        return playlist
+    }
+
+    public func deleteLocalPlaylist(id: String) {
+        localPlaylists.removeAll { $0.id == id }
+        encodeJSON(localPlaylists, to: localPlaylistsURL)
+    }
+
+    public func addTrack(_ track: Track, toLocalPlaylist id: String) {
+        guard let idx = localPlaylists.firstIndex(where: { $0.id == id }) else { return }
+        if !localPlaylists[idx].tracks.contains(where: { $0.id == track.id }) {
+            localPlaylists[idx].tracks.append(track)
+            localPlaylists[idx].updatedAt = Date()
+            encodeJSON(localPlaylists, to: localPlaylistsURL)
+        }
+    }
+
+    public func recordListeningHistory(track: Track, listenedDuration: Double) {
+        let record = ListeningRecord(
+            trackId: track.id,
+            title: track.title,
+            artist: track.displayArtist,
+            artwork: track.artwork,
+            playedAt: Date(),
+            durationSeconds: max(30, listenedDuration)
+        )
+        listeningHistory.insert(record, at: 0)
+        if listeningHistory.count > 1000 {
+            listeningHistory = Array(listeningHistory.prefix(1000))
+        }
+        encodeJSON(listeningHistory, to: listeningHistoryURL)
+    }
+
+    public func restoreBackupData(
+        localPlaylists: [LocalPlaylist],
+        favorites: [Track],
+        recents: [Track],
+        listeningHistory: [ListeningRecord]
+    ) {
+        self.localPlaylists = localPlaylists
+        self.favorites = favorites
+        self.recents = recents
+        self.listeningHistory = listeningHistory
+        encodeJSON(localPlaylists, to: localPlaylistsURL)
+        encodeJSON(favorites, to: favoritesURL)
+        encodeJSON(recents, to: recentsURL)
+        encodeJSON(listeningHistory, to: listeningHistoryURL)
+    }
+
+    // MARK: - Smart Downloads (Wi-Fi Only Auto-Caching & Eviction)
+
+    public func runSmartDownloadsIfEligible(
+        isWiFiAvailable: Bool,
+        client: YTMClient,
+        lyricsManager: LyricsManager
+    ) {
+        guard smartDownloadsEnabled, isWiFiAvailable else { return }
+        guard smartDownloadTask == nil else { return }
+
+        let cap = max(50, smartDownloadsCap)
+        // Candidate pool: favorites first, then recent plays
+        var seen = Set<String>()
+        let candidates = (favorites + recents).filter { seen.insert($0.id).inserted }
+        let missing = candidates.filter { !isDownloaded($0.id) }.prefix(8)
+        guard !missing.isEmpty else {
+            evictSmartDownloadsIfOverCap(cap: cap)
+            return
+        }
+
+        smartDownloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.smartDownloadTask = nil }
+            for track in missing {
+                if Task.isCancelled || !self.smartDownloadsEnabled { break }
+                do {
+                    try await self.downloadTrack(
+                        track,
+                        client: client,
+                        lyricsManager: lyricsManager,
+                        lowBitrate: false
+                    )
+                    let safeId = self.sanitizedId(track.id)
+                    self.smartCachedIds.removeAll { $0 == safeId }
+                    self.smartCachedIds.append(safeId)
+                    self.encodeJSON(self.smartCachedIds, to: self.smartIdsURL)
+                    self.evictSmartDownloadsIfOverCap(cap: cap)
+                } catch {
+                    // Best-effort background smart caching
+                }
+            }
+        }
+    }
+
+    private func evictSmartDownloadsIfOverCap(cap: Int) {
+        while smartCachedIds.count > cap {
+            let oldestId = smartCachedIds.removeFirst()
+            deleteDownload(trackId: oldestId)
+        }
+        encodeJSON(smartCachedIds, to: smartIdsURL)
     }
 
     // MARK: - Favorites & Recents

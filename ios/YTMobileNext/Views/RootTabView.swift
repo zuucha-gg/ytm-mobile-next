@@ -19,6 +19,7 @@ enum LibrarySegment: String, CaseIterable, Identifiable {
 
 struct RootTabView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: AppTab = .home
     @State private var librarySegment: LibrarySegment = .downloads
@@ -37,31 +38,31 @@ struct RootTabView: View {
                 TabView(selection: $selectedTab) {
                     HomeView()
                         .tabItem {
-                            Label("首页", systemImage: "house.fill")
+                            Label(store.t("tab.home"), systemImage: "house.fill")
                         }
                         .tag(AppTab.home)
 
                     SearchView()
                         .tabItem {
-                            Label("搜索", systemImage: "magnifyingglass")
+                            Label(store.t("tab.search"), systemImage: "magnifyingglass")
                         }
                         .tag(AppTab.search)
 
                     LibraryView(selectedSegment: $librarySegment)
                         .tabItem {
-                            Label("音乐库", systemImage: "music.note.list")
+                            Label(store.t("tab.library"), systemImage: "music.note.list")
                         }
                         .tag(AppTab.library)
 
                     QueueView()
                         .tabItem {
-                            Label("队列", systemImage: "list.bullet")
+                            Label(store.t("tab.queue"), systemImage: "list.bullet")
                         }
                         .tag(AppTab.queue)
 
                     SettingsView()
                         .tabItem {
-                            Label("设置", systemImage: "gearshape.fill")
+                            Label(store.t("tab.settings"), systemImage: "gearshape.fill")
                         }
                         .tag(AppTab.settings)
                 }
@@ -102,6 +103,13 @@ struct RootTabView: View {
         .sheet(isPresented: $showNowPlaying) {
             NowPlayingSheet()
                 .environmentObject(store)
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                Task {
+                    await store.onAppDidBecomeActive()
+                }
+            }
         }
     }
 

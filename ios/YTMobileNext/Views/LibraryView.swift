@@ -34,9 +34,31 @@ struct LibraryView: View {
                 }
             }
             .background(palette.background.ignoresSafeArea())
-            .navigationTitle("音乐库")
+            .navigationTitle(store.t("tab.library"))
+            .toolbar {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    NavigationLink {
+                        ExternalPlaylistImportView()
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                    }
+
+                    NavigationLink {
+                        ListeningRecapView()
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                    }
+                }
+            }
             .navigationDestination(for: PlaylistSummary.self) { summary in
-                CollectionDetailView(summary: summary)
+                if summary.isArtist {
+                    ArtistDetailView(summary: summary)
+                } else {
+                    CollectionDetailView(summary: summary)
+                }
+            }
+            .navigationDestination(for: LocalPlaylist.self) { local in
+                LocalPlaylistDetailView(playlist: local)
             }
             .sheet(isPresented: $showLoginSheet) {
                 LoginSheetView()
@@ -233,6 +255,50 @@ struct LibraryView: View {
     private func accountPlaylistsSection(palette: ThemePalette) -> some View {
         ScrollView {
             LazyVStack(spacing: 12) {
+                if !store.localPlaylists.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("本地歌单（含导入）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 4)
+
+                        ForEach(store.localPlaylists) { local in
+                            NavigationLink(value: local) {
+                                HStack(spacing: 12) {
+                                    ArtworkImage(
+                                        urlString: local.tracks.first?.artwork ?? "",
+                                        cornerRadius: 10,
+                                        fallbackSymbol: "folder.fill"
+                                    )
+                                    .frame(width: 52, height: 52)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(local.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .lineLimit(1)
+                                        Text("\(local.tracks.count) 首 · 本地歌单")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
+
+                                    Spacer()
+
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.outline.opacity(0.6), lineWidth: 0.5))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+
                 if !store.signedIn {
                     signedOutWelcomeCard(palette: palette)
                         .padding(.horizontal, 16)

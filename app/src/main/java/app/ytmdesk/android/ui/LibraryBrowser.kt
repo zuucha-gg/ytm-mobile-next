@@ -58,6 +58,8 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
     var removeTrack by remember(collection?.key) { mutableStateOf<Track?>(null) }
     var newPlaylist by remember { mutableStateOf(false) }
     var playlistTitle by remember { mutableStateOf("") }
+    var showExternalImport by remember { mutableStateOf(false) }
+    var showPlaylistDiag by remember { mutableStateOf(false) }
     suspend fun load(token: String? = null) {
         busy = true
         notice = null
@@ -148,6 +150,23 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                 PlayerButton(Glyph.Back, "返回", colors.onBackground, onClick = close)
                 Text(collection?.category ?: "音乐库", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 if (collection != null) {
+                    if (page?.tracks?.isNotEmpty() == true) {
+                        TextButton(
+                            onClick = { showPlaylistDiag = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) { Text("体检", fontSize = 12.sp) }
+                    }
+                    if (collection.id.startsWith("localpl:")) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    vm.deleteLocalPlaylist(collection.id)
+                                    close()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) { Text("删除", fontSize = 12.sp, color = colors.error) }
+                    }
                     val isPinned = options.pinnedShortcuts.any { it.startsWith("${collection.id}|") }
                     FilterChip(
                         selected = isPinned,
@@ -193,6 +212,14 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                         contentPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
                     ) { Text(LocalDeskStrings.current("新建"), fontSize = if (compact) 12.sp else 14.sp) }
                 }
+                if (category == LibraryCategory.Playlists) {
+                    TextButton(
+                        onClick = { showExternalImport = true },
+                        enabled = !busy,
+                        modifier = if (compact) Modifier.height(30.dp) else Modifier,
+                        contentPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
+                    ) { Text(LocalDeskStrings.current("导入歌单"), fontSize = if (compact) 12.sp else 14.sp) }
+                }
             }
         }
         if (collection == null && !signedIn && !isRecap && !isLocal && !state.isOffline) {
@@ -210,7 +237,15 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
                         Button(onClick = signIn) { Text("登录 YouTube Music") }
                         OutlinedButton(onClick = openDownloads) { Text("已下载曲库") }
                     }
+                    OutlinedButton(onClick = { showExternalImport = true }) { Text("外部歌单导入与体检") }
                 }
+            }
+            if (showExternalImport) {
+                ExternalPlaylistImportDialog(
+                    vm = vm,
+                    onDismiss = { showExternalImport = false },
+                    onSavedLocalPlaylist = { scope.launch { load() } },
+                )
             }
             return
         }
@@ -559,6 +594,22 @@ internal fun LibraryBrowser(vm: DeskViewModel, state: DeskState, collection: Mus
             }
         }) { Text(LocalDeskStrings.current("移除")) } },
         dismissButton = { TextButton(onClick = { removeTrack = null }) { Text(LocalDeskStrings.current("取消")) } })
+    if (showExternalImport) {
+        ExternalPlaylistImportDialog(
+            vm = vm,
+            onDismiss = { showExternalImport = false },
+            onSavedLocalPlaylist = { scope.launch { load() } },
+        )
+    }
+    if (showPlaylistDiag && collection != null) {
+        ExternalPlaylistImportDialog(
+            vm = vm,
+            onDismiss = { showPlaylistDiag = false },
+            onSavedLocalPlaylist = { scope.launch { load() } },
+            initialTracksForDiag = page?.tracks.orEmpty(),
+            initialPlaylistName = displayTitle.ifBlank { collection.title },
+        )
+    }
     if (newPlaylist) AlertDialog(onDismissRequest = { newPlaylist = false }, title = { Text(LocalDeskStrings.current("新建歌单")) },
         text = { OutlinedTextField(playlistTitle, { playlistTitle = it.take(120) }, label = { Text(LocalDeskStrings.current("歌单名称")) }, singleLine = true) },
         confirmButton = { TextButton(enabled = playlistTitle.isNotBlank(), onClick = {

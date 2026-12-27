@@ -6,6 +6,9 @@ public final class AppStore: ObservableObject {
     private static let themeDefaultsKey = "ytm_mobile_next_theme"
     private static let manualOfflineDefaultsKey = "ytm_mobile_next_manual_offline"
     private static let showTranslationDefaultsKey = "ytm_mobile_next_show_translation"
+    private static let showRomajiDefaultsKey = "ytm_mobile_next_show_romaji"
+    private static let languageDefaultsKey = "ytm_mobile_next_language"
+    private static let guestExpiresAtDefaultsKey = "ytm_mobile_next_guest_expires_at"
 
     // MARK: - Core Subsystems
 
@@ -14,6 +17,10 @@ public final class AppStore: ObservableObject {
     public let offline = OfflineManager()
     public let lyricsManager = LyricsManager()
     public let network = NetworkMonitor()
+    public let effects = AudioEffectsManager()
+    public let connect = ConnectClient()
+    public let listenTogether = ListenTogetherClient()
+    public let scrobble = ScrobbleManager()
 
     // MARK: - Published Playback State
 
@@ -36,17 +43,30 @@ public final class AppStore: ObservableObject {
             UserDefaults.standard.set(showTranslation, forKey: Self.showTranslationDefaultsKey)
         }
     }
+    @Published public var showRomaji: Bool = false {
+        didSet {
+            UserDefaults.standard.set(showRomaji, forKey: Self.showRomajiDefaultsKey)
+        }
+    }
+    @Published public private(set) var currentLyricSource: LyricSource = .auto
+    @Published public var currentTimingOverride: LyricTimingOverride = LyricTimingOverride()
+    @Published public private(set) var betterLyricsLastVerified: String = ""
+    @Published public private(set) var betterLyricsHealthy: Bool = true
 
     // MARK: - Published Catalog & Library State
 
     @Published public private(set) var homeShelves: [HomeShelf] = []
     @Published public private(set) var isLoadingHome: Bool = false
+    @Published public private(set) var exploreShelves: [HomeShelf] = []
+    @Published public private(set) var isLoadingExplore: Bool = false
     @Published public private(set) var searchResults: SearchResults = SearchResults()
     @Published public private(set) var isSearching: Bool = false
     @Published public private(set) var libraryPlaylists: [PlaylistSummary] = []
     @Published public private(set) var isLoadingLibrary: Bool = false
     @Published public private(set) var favorites: [Track] = []
     @Published public private(set) var recents: [Track] = []
+    @Published public private(set) var localPlaylists: [LocalPlaylist] = []
+    @Published public private(set) var listeningHistory: [ListeningRecord] = []
 
     // MARK: - Published Offline & Network State
 
@@ -62,10 +82,18 @@ public final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - Published Account, Theme & Toast State
+    // MARK: - Published Account, Theme, Language & Toast State
 
     @Published public private(set) var signedIn: Bool = false
+    @Published public private(set) var isGuestSession: Bool = false
+    @Published public private(set) var guestExpiresAt: Date?
     @Published public private(set) var accountProfile: AccountProfile = AccountProfile()
+    @Published public var proxyConfig: ProxyConfig = ProxyConfig()
+    @Published public var language: AppLanguage = .zhHans {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: Self.languageDefaultsKey)
+        }
+    }
     @Published public var theme: ThemeStyle = .defaultDark {
         didSet {
             UserDefaults.standard.set(theme.rawValue, forKey: Self.themeDefaultsKey)
@@ -76,6 +104,8 @@ public final class AppStore: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lyricsTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var guestExpiryTask: Task<Void, Never>?
+    private var recordedHistoryTrackId: String = ""
     private var didBootstrap = false
 
     public init() {
@@ -83,19 +113,35 @@ public final class AppStore: ObservableObject {
            let parsedTheme = ThemeStyle(rawValue: savedTheme) {
             self.theme = parsedTheme
         }
+        if let savedLang = UserDefaults.standard.string(forKey: Self.languageDefaultsKey),
+           let parsedLang = AppLanguage(rawValue: savedLang) {
+            self.language = parsedLang
+        }
         self.manualOfflineMode = UserDefaults.standard.bool(forKey: Self.manualOfflineDefaultsKey)
         if UserDefaults.standard.object(forKey: Self.showTranslationDefaultsKey) != nil {
             self.showTranslation = UserDefaults.standard.bool(forKey: Self.showTranslationDefaultsKey)
+        }
+        self.showRomaji = UserDefaults.standard.bool(forKey: Self.showRomajiDefaultsKey)
+        let savedGuestTs = UserDefaults.standard.double(forKey: Self.guestExpiresAtDefaultsKey)
+        if savedGuestTs > 0 {
+            self.guestExpiresAt = Date(timeIntervalSince1970: savedGuestTs)
+            self.isGuestSession = true
         }
 
         // Hydrate initial disk-backed state immediately
         self.favorites = offline.favorites
         self.recents = offline.recents
+        self.localPlaylists = offline.localPlaylists
+        self.listeningHistory = offline.listeningHistory
         self.downloadedIds = offline.downloadedIds
         self.libraryPlaylists = offline.snapshot.playlists
 
         bindSubsystems()
         recomputeNetworkFlags()
+    }
+
+    public func t(_ key: String) -> String {
+        L10n.t(key, lang: language)
     }
 
     // MARK: - Subsystem Bindings
@@ -109,6 +155,8 @@ public final class AppStore: ObservableObject {
 
         offline.$favorites.assign(to: &$favorites)
         offline.$recents.assign(to: &$recents)
+        offline.$localPlaylists.assign(to: &$localPlaylists)
+        offline.$listeningHistory.assign(to: &$listeningHistory)
         offline.$downloadedIds.assign(to: &$downloadedIds)
         offline.$activeDownloadIds.assign(to: &$activeDownloadIds)
         offline.$batchProgress.assign(to: &$batchProgress)
@@ -117,6 +165,85 @@ public final class AppStore: ObservableObject {
             .combineLatest(network.$quality)
             .sink { [weak self] _, _ in
                 self?.recomputeNetworkFlags()
+            }
+            .store(in: &cancellables)
+
+        audio.$isPlaying
+            .sink { [weak self] playing in
+                guard let self else { return }
+                self.effects.updatePlaybackStateForHaptics(isPlaying: playing)
+                self.listenTogether.broadcastHostUpdate(
+                    track: self.currentTrack,
+                    position: self.position,
+                    isPlaying: playing
+                )
+            }
+            .store(in: &cancellables)
+
+        audio.$position
+            .sink { [weak self] pos in
+                guard let self, let track = self.currentTrack, self.isPlaying else { return }
+                if pos >= 30.0 && self.recordedHistoryTrackId != track.id {
+                    self.recordedHistoryTrackId = track.id
+                    let dur = self.duration > 0 ? self.duration : (track.durationSeconds ?? 180)
+                    self.offline.recordListeningHistory(track: track, listenedDuration: dur)
+                    Task { @MainActor [weak self] in
+                        await self?.scrobble.scrobbleIfEligible(track: track, playedSeconds: pos, duration: dur)
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        effects.onAudioSettingsChanged = { [weak self] in
+            guard let self else { return }
+            self.audio.applyAudioSettings(
+                rate: Float(self.effects.playbackSpeed),
+                volume: self.effects.effectiveVolumeMultiplier
+            )
+        }
+        effects.onSleepTimerFired = { [weak self] in
+            self?.audio.pause()
+            self?.showToast("睡眠定时结束，已暂停播放")
+        }
+        effects.onAlarmTriggered = { [weak self] in
+            guard let self else { return }
+            if self.currentTrack != nil {
+                self.audio.play()
+            } else if let first = self.favorites.first ?? self.recents.first ?? self.downloadedTracks().first {
+                self.play(track: first)
+            }
+            self.showToast("定时播放闹钟已触发")
+        }
+        listenTogether.onRemoteSyncTrack = { [weak self] track, pos, playing in
+            guard let self else { return }
+            if self.currentTrack?.id != track.id {
+                self.play(track: track)
+            }
+            if abs(self.position - pos) > 3.5 {
+                self.seek(to: pos)
+            }
+            if playing && !self.isPlaying {
+                self.audio.play()
+            } else if !playing && self.isPlaying {
+                self.audio.pause()
+            }
+        }
+
+        // Apply initial persisted speed & volume
+        audio.applyAudioSettings(
+            rate: Float(effects.playbackSpeed),
+            volume: effects.effectiveVolumeMultiplier
+        )
+
+        effects.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        offline.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
             }
             .store(in: &cancellables)
 
@@ -149,11 +276,64 @@ public final class AppStore: ObservableObject {
         guard !didBootstrap else { return }
         didBootstrap = true
 
+        proxyConfig = await client.currentProxyConfig()
+        betterLyricsLastVerified = await lyricsManager.lastBetterLyricsVerifyDate()
+        betterLyricsHealthy = await lyricsManager.isBetterLyricsHealthy()
+
+        await enforceGuestMidnightExpiryIfNeeded()
+
         signedIn = await client.isSignedIn
         if !isOffline {
             await loadHome()
             if signedIn {
                 await refreshAccountAndLibrary()
+            }
+            await runDailyBetterLyricsCheckIfOnline()
+            triggerSmartDownloadsIfEligible()
+        }
+    }
+
+    public func onAppDidBecomeActive() async {
+        await enforceGuestMidnightExpiryIfNeeded()
+        if !isOffline {
+            await runDailyBetterLyricsCheckIfOnline()
+            triggerSmartDownloadsIfEligible()
+        }
+    }
+
+    public func runDailyBetterLyricsCheckIfOnline(force: Bool = false) async {
+        guard !isOffline else { return }
+        let res = await lyricsManager.verifyBetterLyricsDailyIfNeeded(force: force)
+        betterLyricsLastVerified = res.date
+        betterLyricsHealthy = res.healthy
+        if force {
+            showToast(res.healthy ? "Better Lyrics 验证正常 (\(res.date))" : "Better Lyrics 当前不可达")
+        }
+    }
+
+    public func triggerSmartDownloadsIfEligible() {
+        let isWiFi = network.isOnline && !network.isExpensive && !manualOfflineMode
+        offline.runSmartDownloadsIfEligible(
+            isWiFiAvailable: isWiFi,
+            client: client,
+            lyricsManager: lyricsManager
+        )
+    }
+
+    public func loadExplore(force: Bool = false) async {
+        if !force && !exploreShelves.isEmpty { return }
+        guard !isOffline else { return }
+        isLoadingExplore = true
+        defer { isLoadingExplore = false }
+        let started = Date()
+        do {
+            let shelves = try await client.fetchExplore()
+            network.reportNetworkSuccess(duration: Date().timeIntervalSince(started))
+            exploreShelves = shelves
+        } catch {
+            network.reportNetworkFailure()
+            if exploreShelves.isEmpty {
+                showToast("加载探索页失败：\(error.localizedDescription)")
             }
         }
     }
@@ -503,6 +683,7 @@ public final class AppStore: ObservableObject {
 
     private func beginPlayingResolvedTrack(_ track: Track, localAudio: URL?) {
         let localCover = offline.offlineCoverURL(for: track.id)
+        recordedHistoryTrackId = ""
         offline.recordRecent(track)
         audio.loadAndPlay(
             track: track,
@@ -520,14 +701,27 @@ public final class AppStore: ObservableObject {
             }
         }
 
+        Task { @MainActor [weak self] in
+            await self?.scrobble.updateNowPlaying(track: track)
+        }
+        triggerSmartDownloadsIfEligible()
+
         lyricsTask?.cancel()
         lyrics = offline.loadCachedLyrics(for: track.id)
         lyricsTask = Task { @MainActor [weak self] in
-            await self?.refreshLyrics(for: track)
+            guard let self else { return }
+            self.currentLyricSource = await self.lyricsManager.pinnedSource(for: track.id)
+            self.currentTimingOverride = await self.lyricsManager.timingOverride(for: track.id)
+            await self.refreshLyrics(for: track)
         }
     }
 
     private func handleTrackEnded() {
+        if effects.consumeEndOfTrackSleepTimerIfNeeded() {
+            audio.pause()
+            showToast("本曲播放完毕，睡眠定时已暂停")
+            return
+        }
         if repeatMode == .one, queue.indices.contains(currentIndex) {
             seek(to: 0)
             audio.play()
@@ -566,8 +760,8 @@ public final class AppStore: ObservableObject {
 
     // MARK: - Lyrics
 
-    public func refreshLyrics(for track: Track) async {
-        let cached = offline.loadCachedLyrics(for: track.id)
+    public func refreshLyrics(for track: Track, forceRefresh: Bool = false) async {
+        let cached = forceRefresh ? nil : offline.loadCachedLyrics(for: track.id)
         if let cached, !cached.lines.isEmpty {
             if currentTrack?.id == track.id {
                 lyrics = cached
@@ -584,7 +778,13 @@ public final class AppStore: ObservableObject {
         isLoadingLyrics = true
         defer { isLoadingLyrics = false }
 
-        if let fetched = await lyricsManager.fetchLyrics(for: track, cached: cached) {
+        if let fetched = await lyricsManager.fetchLyrics(
+            for: track,
+            cached: cached,
+            ytmClient: client,
+            targetLanguage: language,
+            forceRefresh: forceRefresh
+        ) {
             offline.saveCachedLyrics(fetched)
             if currentTrack?.id == track.id {
                 lyrics = fetched
@@ -592,6 +792,37 @@ public final class AppStore: ObservableObject {
         } else if currentTrack?.id == track.id {
             lyrics = nil
         }
+    }
+
+    public func selectLyricSource(_ source: LyricSource, for track: Track) async {
+        currentLyricSource = source
+        await lyricsManager.setPinnedSource(source, for: track.id)
+        offline.deleteCachedLyrics(trackId: track.id)
+        await refreshLyrics(for: track, forceRefresh: true)
+        showToast("歌词源已切换为：\(source.displayName)")
+    }
+
+    public func updateTimingOverride(_ override: LyricTimingOverride, for trackId: String) {
+        currentTimingOverride = override
+        Task {
+            await lyricsManager.setTimingOverride(override, for: trackId)
+        }
+    }
+
+    public func deleteCachedLyrics(trackId: String) {
+        offline.deleteCachedLyrics(trackId: trackId)
+        Task { await lyricsManager.invalidateMemoryCache(for: trackId) }
+        if currentTrack?.id == trackId {
+            lyrics = nil
+        }
+        showToast("已删除该歌曲歌词缓存")
+    }
+
+    public func clearAllCachedLyrics() {
+        offline.clearAllCachedLyrics()
+        Task { await lyricsManager.invalidateMemoryCache(for: nil) }
+        lyrics = nil
+        showToast("已清空全部歌词缓存")
     }
 
     // MARK: - Favorites & Offline Actions
@@ -680,18 +911,32 @@ public final class AppStore: ObservableObject {
         theme = newTheme
     }
 
-    public func signIn(cookie: String, authUser: String = "0") async {
+    public func signIn(cookie: String, authUser: String = "0", asGuestUntilMidnight: Bool = false) async {
         await client.setCookie(cookie, authUser: authUser)
         signedIn = await client.isSignedIn
         if signedIn {
+            if asGuestUntilMidnight {
+                let nextMidnight = Calendar.current.nextDate(
+                    after: Date(),
+                    matching: DateComponents(hour: 0, minute: 0, second: 0),
+                    matchingPolicy: .nextTime
+                ) ?? Date().addingTimeInterval(12 * 3600)
+                isGuestSession = true
+                guestExpiresAt = nextMidnight
+                UserDefaults.standard.set(nextMidnight.timeIntervalSince1970, forKey: Self.guestExpiresAtDefaultsKey)
+                scheduleGuestMidnightTimer(until: nextMidnight)
+            } else {
+                clearGuestExpiryState()
+            }
             await refreshAccountAndLibrary()
             await loadHome(force: true)
-            showToast("账号已登录")
+            showToast(asGuestUntilMidnight ? "访客账号已登录（将于今日零点自动退出）" : "账号已登录")
         }
     }
 
     public func signOut() async {
         await client.clearCookie()
+        clearGuestExpiryState()
         signedIn = false
         accountProfile = AccountProfile()
         libraryPlaylists = []
@@ -700,6 +945,108 @@ public final class AppStore: ObservableObject {
         if !isOffline {
             await loadHome(force: true)
         }
+    }
+
+    private func clearGuestExpiryState() {
+        guestExpiryTask?.cancel()
+        guestExpiryTask = nil
+        isGuestSession = false
+        guestExpiresAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.guestExpiresAtDefaultsKey)
+    }
+
+    public func enforceGuestMidnightExpiryIfNeeded() async {
+        guard isGuestSession, let expiry = guestExpiresAt else { return }
+        if Date() >= expiry {
+            await LoginWebView.clearWebCookies()
+            await signOut()
+            showToast("访客登录已到零点，已自动退出账号")
+        } else {
+            scheduleGuestMidnightTimer(until: expiry)
+        }
+    }
+
+    private func scheduleGuestMidnightTimer(until expiry: Date) {
+        guestExpiryTask?.cancel()
+        let delay = max(1.0, expiry.timeIntervalSinceNow)
+        guestExpiryTask = Task { @MainActor [weak self] in
+            let ns = UInt64(min(delay, 86_400) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: ns)
+            guard let self, !Task.isCancelled else { return }
+            await self.enforceGuestMidnightExpiryIfNeeded()
+        }
+    }
+
+    // MARK: - Proxy, Local Playlists & Backup/Restore
+
+    public func applyProxyConfig(_ config: ProxyConfig) {
+        proxyConfig = config
+        Task {
+            await client.setProxyConfig(config)
+        }
+        showToast(config.isValid ? "已启用代理 \(config.host):\(config.port)" : "已关闭网络代理")
+    }
+
+    public func createLocalPlaylist(title: String, subtitle: String = "", tracks: [Track] = []) {
+        offline.createLocalPlaylist(title: title, subtitle: subtitle, tracks: tracks)
+        showToast("已保存本地歌单「\(title)」")
+    }
+
+    public func deleteLocalPlaylist(id: String) {
+        offline.deleteLocalPlaylist(id: id)
+        showToast("已删除本地歌单")
+    }
+
+    public func makeBackupPayload() -> AppBackupPayload {
+        AppBackupPayload(
+            version: 1,
+            exportedAt: Date(),
+            localPlaylists: offline.localPlaylists,
+            favorites: offline.favorites,
+            recents: offline.recents,
+            listeningHistory: offline.listeningHistory,
+            eqState: effects.eqState,
+            settings: AppBackupSettings(
+                theme: theme,
+                language: language,
+                showTranslation: showTranslation,
+                showRomaji: showRomaji,
+                playbackSpeed: effects.playbackSpeed,
+                loudnessNormalization: effects.loudnessNormalization,
+                musicHapticsEnabled: effects.musicHapticsEnabled,
+                smartDownloadsEnabled: offline.smartDownloadsEnabled,
+                smartDownloadsCap: offline.smartDownloadsCap,
+                proxy: proxyConfig,
+                alarm: effects.alarmConfig
+            )
+        )
+    }
+
+    public func restoreBackup(from data: Data) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let payload = try decoder.decode(AppBackupPayload.self, from: data)
+        offline.restoreBackupData(
+            localPlaylists: payload.localPlaylists,
+            favorites: payload.favorites,
+            recents: payload.recents,
+            listeningHistory: payload.listeningHistory
+        )
+        effects.eqState = payload.eqState
+        theme = payload.settings.theme
+        language = payload.settings.language
+        showTranslation = payload.settings.showTranslation
+        showRomaji = payload.settings.showRomaji
+        effects.playbackSpeed = payload.settings.playbackSpeed
+        effects.loudnessNormalization = payload.settings.loudnessNormalization
+        effects.musicHapticsEnabled = payload.settings.musicHapticsEnabled
+        offline.smartDownloadsEnabled = payload.settings.smartDownloadsEnabled
+        offline.smartDownloadsCap = payload.settings.smartDownloadsCap
+        applyProxyConfig(payload.settings.proxy)
+        Task {
+            await effects.applyAlarmSchedule(payload.settings.alarm)
+        }
+        showToast("已恢复备份（歌单 \(payload.localPlaylists.count) · 收藏 \(payload.favorites.count)）")
     }
 
     private func refreshAccountAndLibrary() async {

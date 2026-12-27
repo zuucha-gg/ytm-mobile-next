@@ -201,9 +201,10 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         suspend fun snapshotFallback(): CatalogPage? {
             if (token != null) return null
             val snap = desk.offlineLibrarySnapshot.read()
+            val localPls = if (category == LibraryCategory.Playlists) desk.localPlaylists.listAsCollections() else emptyList()
             return when (category) {
-                LibraryCategory.Playlists -> if (snap.playlists.isNotEmpty()) {
-                    CatalogPage(tracks = emptyList(), collections = snap.playlists, continuation = null)
+                LibraryCategory.Playlists -> if (localPls.isNotEmpty() || snap.playlists.isNotEmpty()) {
+                    CatalogPage(tracks = emptyList(), collections = (localPls + snap.playlists).distinctBy { it.key }, continuation = null)
                 } else null
                 LibraryCategory.Songs -> if (snap.likedTracks.isNotEmpty()) {
                     CatalogPage(tracks = snap.likedTracks, collections = emptyList(), continuation = null)
@@ -240,7 +241,13 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (category == LibraryCategory.Playlists) rememberHomeRecaps(page)
-        if (category == LibraryCategory.Recap && token == null && page.collections.isEmpty() &&
+        val mergedPage = if (category == LibraryCategory.Playlists && token == null) {
+            val localPls = desk.localPlaylists.listAsCollections()
+            if (localPls.isNotEmpty()) {
+                page.copy(collections = (localPls + page.collections).distinctBy { it.key })
+            } else page
+        } else page
+        if (category == LibraryCategory.Recap && token == null && mergedPage.collections.isEmpty() &&
             homeRecapsMutable.value.isEmpty()
         ) {
             try {
@@ -249,9 +256,16 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { Diagnostics.record("catalog.recap.saved_failed", error) }
         }
-        return page
+        return mergedPage
     }
     internal suspend fun collectionPage(item: MusicCollection, token: String?): CatalogPage {
+        if (item.id.startsWith("localpl:")) {
+            return CatalogPage(
+                tracks = if (token == null) desk.localPlaylists.tracks(item.id) else emptyList(),
+                collections = emptyList(),
+                continuation = null,
+            )
+        }
         suspend fun snapshotFallback(): CatalogPage? {
             if (token != null) return null
             val snap = desk.offlineLibrarySnapshot.read()
@@ -336,6 +350,48 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             checkNotNull(desk.contentResolver.openOutputStream(uri, "wt")).use { it.write(content.toByteArray(Charsets.UTF_8)) }
         }
+    }
+
+    internal suspend fun clearAllLyricsLibrary(): Int {
+        lyricsJob?.cancelAndJoin()
+        val count = lyricsRepository.clearAllCachedLyrics()
+        warmed = null
+        state.value.current?.let { track ->
+            mutable.update { current ->
+                current.copy(
+                    candidates = emptyList(),
+                    selectedSource = null,
+                    lyrics = null,
+                    activeLyricService = null,
+                )
+            }
+            startLyrics(track, saveResult = false)
+        }
+        return count
+    }
+
+    internal suspend fun parseExternalPlaylist(input: String): app.ytmdesk.android.catalog.ExternalPlaylistResult =
+        app.ytmdesk.android.catalog.ExternalPlaylistTools.parseExternalPlaylist(input, gateway)
+
+    internal suspend fun matchExternalTracks(
+        items: List<app.ytmdesk.android.catalog.ExternalTrackItem>,
+        onProgress: suspend (Int, Int) -> Unit,
+    ): List<app.ytmdesk.android.catalog.MatchedTrackResult> =
+        app.ytmdesk.android.catalog.ExternalPlaylistTools.matchTracks(
+            items = items,
+            search = { query -> gateway.search(query) },
+            onProgress = onProgress,
+        )
+
+    internal suspend fun saveLocalPlaylist(name: String, source: String, tracks: List<Track>): app.ytmdesk.android.catalog.LocalPlaylist =
+        desk.localPlaylists.save(name, source, tracks)
+
+    internal suspend fun deleteLocalPlaylist(playlistId: String): Boolean =
+        desk.localPlaylists.delete(playlistId)
+
+    internal fun enqueueAll(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        tracks.forEach { enqueueAppend(it) }
     }
 
     internal suspend fun removeSavedLyric(entry: LyricLibraryEntry): Boolean {

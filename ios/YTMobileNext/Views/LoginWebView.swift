@@ -5,6 +5,8 @@ struct LoginSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: AppStore
 
+    var asGuestUntilMidnight: Bool = false
+
     @State private var isLoadingPage = true
     @State private var didCaptureLogin = false
     @State private var triggerManualCheck = false
@@ -20,7 +22,7 @@ struct LoginSheetView: View {
                     guard !didCaptureLogin else { return }
                     didCaptureLogin = true
                     Task { @MainActor in
-                        await store.signIn(cookie: cookieHeader)
+                        await store.signIn(cookie: cookieHeader, asGuestUntilMidnight: asGuestUntilMidnight)
                         dismiss()
                     }
                 }
@@ -31,7 +33,7 @@ struct LoginSheetView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
-            .navigationTitle("登录 YouTube Music")
+            .navigationTitle(asGuestUntilMidnight ? "一次性访客登录" : "登录 YouTube Music")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

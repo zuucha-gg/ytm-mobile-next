@@ -19,6 +19,10 @@ struct NowPlayingSheet: View {
     @State private var isScrubbing = false
     @State private var scrubPosition: TimeInterval = 0
     @State private var vinylAngle: Double = 0
+    @State private var showAudioEffects = false
+    @State private var showLyricSources = false
+    @State private var showLyricTiming = false
+    @State private var showLyricPoster = false
 
     private let vinylTimer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
@@ -39,9 +43,10 @@ struct NowPlayingSheet: View {
     private var activeLyricIndex: Int? {
         guard let lyrics = store.lyrics, lyrics.isSynced, !lyrics.lines.isEmpty else { return nil }
         let pos = displayedPosition + 0.15
+        let override = store.currentTimingOverride
         var matched: Int?
         for (idx, line) in lyrics.lines.enumerated() {
-            if line.time <= pos {
+            if override.effectiveTime(for: line) <= pos {
                 matched = idx
             } else {
                 break
@@ -85,6 +90,28 @@ struct NowPlayingSheet: View {
         .onReceive(vinylTimer) { _ in
             if store.isPlaying && displayMode == .vinyl {
                 vinylAngle = (vinylAngle + 0.6).truncatingRemainder(dividingBy: 360)
+            }
+        }
+        .sheet(isPresented: $showAudioEffects) {
+            AudioEffectsSheet(effects: store.effects)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showLyricSources) {
+            if let track {
+                LyricSourcePickerSheet(track: track)
+                    .environmentObject(store)
+            }
+        }
+        .sheet(isPresented: $showLyricTiming) {
+            if let track, let lyrics = store.lyrics {
+                LyricTimingEditorSheet(track: track, lyrics: lyrics)
+                    .environmentObject(store)
+            }
+        }
+        .sheet(isPresented: $showLyricPoster) {
+            if let track, let lyrics = store.lyrics {
+                LyricPosterSheet(track: track, lyrics: lyrics)
+                    .environmentObject(store)
             }
         }
     }
@@ -235,15 +262,39 @@ struct NowPlayingSheet: View {
     private func lyricsStage(track: Track, palette: ThemePalette) -> some View {
         VStack(spacing: 8) {
             if let lyrics = store.lyrics, !lyrics.lines.isEmpty {
-                HStack {
-                    Text(lyrics.source)
+                HStack(spacing: 8) {
+                    Button {
+                        showLyricSources = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(lyrics.source)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                        }
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(palette.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(palette.surfaceVariant.opacity(0.7)))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(palette.surfaceVariant.opacity(0.75)))
+                    }
+                    .buttonStyle(.plain)
 
                     Spacer()
+
+                    if lyrics.hasRomaji {
+                        Button {
+                            store.showRomaji.toggle()
+                        } label: {
+                            Text("罗")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(store.showRomaji ? palette.onPrimary : palette.textPrimary)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    Circle().fill(store.showRomaji ? palette.primary : palette.surfaceVariant)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     if lyrics.hasTranslation {
                         Button {
@@ -259,6 +310,28 @@ struct NowPlayingSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
+
+                    Button {
+                        showLyricTiming = true
+                    } label: {
+                        Image(systemName: "timer")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(store.currentTimingOverride.isDefault ? palette.textPrimary : palette.primary)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(palette.surfaceVariant))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showLyricPoster = true
+                    } label: {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(palette.surfaceVariant))
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 ScrollViewReader { proxy in
@@ -280,6 +353,12 @@ struct NowPlayingSheet: View {
                                             .foregroundStyle(isActive ? palette.textPrimary : palette.textSecondary.opacity(0.55))
                                     }
 
+                                    if store.showRomaji, let romaji = line.romaji, !romaji.isEmpty {
+                                        Text(romaji)
+                                            .font(.caption)
+                                            .foregroundStyle(isActive ? palette.primary.opacity(0.9) : palette.textSecondary.opacity(0.45))
+                                    }
+
                                     if store.showTranslation, let trans = line.translation, !trans.isEmpty {
                                         Text(trans)
                                             .font(isActive ? .subheadline.weight(.medium) : .footnote)
@@ -293,7 +372,7 @@ struct NowPlayingSheet: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     if lyrics.isSynced {
-                                        store.seek(to: line.time)
+                                        store.seek(to: store.currentTimingOverride.effectiveTime(for: line))
                                     }
                                 }
                             }
@@ -323,17 +402,31 @@ struct NowPlayingSheet: View {
                         .font(.headline)
                         .foregroundStyle(palette.textPrimary)
                     if !store.isOffline {
-                        Button {
-                            Task { await store.refreshLyrics(for: track) }
-                        } label: {
-                            Label("重新获取歌词", systemImage: "arrow.clockwise")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(palette.surfaceVariant))
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await store.refreshLyrics(for: track, forceRefresh: true) }
+                            } label: {
+                                Label("重新获取歌词", systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(palette.surfaceVariant))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                showLyricSources = true
+                            } label: {
+                                Label("切换歌词源", systemImage: "line.3.horizontal.decrease.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.primary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(palette.surfaceVariant))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 Spacer()
@@ -499,7 +592,7 @@ struct NowPlayingSheet: View {
     }
 
     private func bottomUtilityBar(palette: ThemePalette) -> some View {
-        HStack {
+        HStack(spacing: 10) {
             Button {
                 displayMode = (displayMode == .lyrics) ? .cover : .lyrics
             } label: {
@@ -509,6 +602,23 @@ struct NowPlayingSheet: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(Capsule().fill(palette.surfaceVariant.opacity(0.75)))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                showAudioEffects = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.3")
+                    if store.effects.sleepTimerMode != .off {
+                        Image(systemName: "moon.zzz.fill")
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle((store.effects.eqState.enabled || store.effects.sleepTimerMode != .off) ? palette.primary : palette.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(palette.surfaceVariant.opacity(0.75)))
             }
             .buttonStyle(.plain)
 

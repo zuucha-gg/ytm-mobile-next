@@ -51,6 +51,7 @@ internal fun LyricLibraryPanel(vm: DeskViewModel, close: () -> Unit) {
         }
     }
     var pendingRemoval by remember { mutableStateOf<LyricLibraryEntry?>(null) }
+    var pendingClearAll by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<LyricLibraryEntry?>(null) }
     var editingDraft by remember { mutableStateOf("") }
     suspend fun refresh() { library = vm.lyricLibrary() }
@@ -111,8 +112,29 @@ internal fun LyricLibraryPanel(vm: DeskViewModel, close: () -> Unit) {
                             FilterChip(filter == index, onClick = { filter = index }, label = { Text(label) })
                         }
                     }
-                    Text("${rows.size} 条记录 · ${rows.map { it.id }.distinct().size} 首歌",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val totalBytes = remember(rows) { rows.sumOf { it.bytes } }
+                    val removableCount = remember(library) { library.count { !it.bundled } }
+                    val sizeText = remember(totalBytes) {
+                        when {
+                            totalBytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f MB", totalBytes / (1024.0 * 1024.0))
+                            totalBytes >= 1024L -> "${(totalBytes + 512L) / 1024L} KB"
+                            else -> "$totalBytes B"
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${rows.size} 条记录 · ${rows.map { it.id }.distinct().size} 首歌 · $sizeText",
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (removableCount > 0) {
+                            TextButton(
+                                onClick = { pendingClearAll = true },
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text(LocalDeskStrings.current("清空缓存"), color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
                     result?.let {
                         val message = if (it.startsWith("已停止 · ")) {
                             strings("已停止 · ${strings(it.removePrefix("已停止 · "))}")
@@ -199,6 +221,29 @@ internal fun LyricLibraryPanel(vm: DeskViewModel, close: () -> Unit) {
                         finally { busy = false }
                     }
                 }) { Text(LocalDeskStrings.current("保存并固定")) }
+            },
+        )
+    }
+    if (pendingClearAll) {
+        AlertDialog(
+            onDismissRequest = { pendingClearAll = false },
+            title = { Text(LocalDeskStrings.current("清空全部歌词缓存？")) },
+            text = { Text(LocalDeskStrings.current("将移除所有本机与电脑同步的歌词缓存（保留内置歌词）。")) },
+            dismissButton = { TextButton(onClick = { pendingClearAll = false }) { Text(LocalDeskStrings.current("取消")) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingClearAll = false
+                    scope.launch {
+                        busy = true
+                        try {
+                            val removed = vm.clearAllLyricsLibrary()
+                            result = "已清空 $removed 条歌词缓存。"
+                            refresh()
+                        } catch (error: CancellationException) { throw error }
+                        catch (_: Exception) { result = "清空缓存失败。" }
+                        finally { busy = false }
+                    }
+                }) { Text(LocalDeskStrings.current("清空"), color = MaterialTheme.colorScheme.error) }
             },
         )
     }

@@ -12,6 +12,8 @@ public final class AudioPlayerManager: ObservableObject {
     @Published public private(set) var duration: TimeInterval = 0
     @Published public private(set) var currentTrack: Track?
     @Published public private(set) var lastError: String?
+    @Published public var playbackRate: Float = 1.0
+    @Published public var outputVolume: Float = 1.0
 
     public var onTrackEnded: (@MainActor () -> Void)?
     public var onRemoteNext: (@MainActor () -> Void)?
@@ -113,8 +115,22 @@ public final class AudioPlayerManager: ObservableObject {
 
     public func play() {
         activateAudioSession()
-        player.play()
+        player.volume = outputVolume
+        player.playImmediately(atRate: playbackRate)
         isPlaying = true
+        updateNowPlayingPlaybackState()
+    }
+
+    public func applyAudioSettings(rate: Float, volume: Float) {
+        let clampedRate = max(0.5, min(2.0, rate))
+        let clampedVolume = max(0.1, min(1.0, volume))
+        playbackRate = clampedRate
+        outputVolume = clampedVolume
+        player.volume = clampedVolume
+        player.currentItem?.audioTimePitchAlgorithm = .spectral
+        if isPlaying {
+            player.rate = clampedRate
+        }
         updateNowPlayingPlaybackState()
     }
 
@@ -209,8 +225,10 @@ public final class AudioPlayerManager: ObservableObject {
             }
         }
 
+        item.audioTimePitchAlgorithm = .spectral
+        player.volume = outputVolume
         player.replaceCurrentItem(with: item)
-        player.play()
+        player.playImmediately(atRate: playbackRate)
         isPlaying = true
         updateNowPlayingPlaybackState()
     }
@@ -375,7 +393,7 @@ public final class AudioPlayerManager: ObservableObject {
         info[MPMediaItemPropertyArtist] = track.displayArtist
         info[MPMediaItemPropertyPlaybackDuration] = duration > 0 ? duration : (track.durationSeconds ?? 0)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackRate) : 0.0
         if let artworkImage {
             let artwork = MPMediaItemArtwork(boundsSize: artworkImage.size) { _ in artworkImage }
             info[MPMediaItemPropertyArtwork] = artwork
@@ -390,7 +408,7 @@ public final class AudioPlayerManager: ObservableObject {
         info[MPMediaItemPropertyArtist] = track.displayArtist
         info[MPMediaItemPropertyPlaybackDuration] = duration > 0 ? duration : (track.durationSeconds ?? 0)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackRate) : 0.0
         if cachedArtworkTrackId == track.id, let img = cachedArtworkImage {
             let artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             info[MPMediaItemPropertyArtwork] = artwork

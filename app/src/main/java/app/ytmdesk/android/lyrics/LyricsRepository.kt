@@ -145,6 +145,26 @@ class LyricsRepository(context: Context) {
             }
         }
     }
+
+    internal suspend fun clearAllCachedLyrics(): Int = withContext(Dispatchers.IO) {
+        storageLock.withLock {
+            var removed = 0
+            for (file in folder.listFiles().orEmpty()) {
+                if (file.isFile && file.extension == "json") {
+                    android.util.AtomicFile(file).delete()
+                    if (!file.exists()) removed++
+                }
+            }
+            for (directory in desktopFolder.listFiles().orEmpty()) {
+                if (!directory.isDirectory) continue
+                for (file in directory.listFiles().orEmpty()) {
+                    if (file.isFile && file.delete()) removed++
+                }
+                if (directory.list()?.isEmpty() == true) directory.delete()
+            }
+            removed
+        }
+    }
     suspend fun hasLocalLyrics(id: String): Boolean = withContext(Dispatchers.IO) {
         if (!safeStorageId.matches(id)) return@withContext false
         if (local(id).isFile) return@withContext true

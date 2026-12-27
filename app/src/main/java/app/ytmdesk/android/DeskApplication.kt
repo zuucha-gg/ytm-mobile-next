@@ -61,6 +61,9 @@ class DeskApplication : Application(), SingletonImageLoader.Factory {
     internal val offlineLibrarySnapshot by lazy {
         app.ytmdesk.android.catalog.OfflineLibrarySnapshotStore(File(filesDir, "offline_library_snapshot.json"))
     }
+    internal val localPlaylists by lazy {
+        app.ytmdesk.android.catalog.LocalPlaylistStore(File(filesDir, "local_playlists.json"))
+    }
     internal val isOnline = kotlinx.coroutines.flow.MutableStateFlow(true)
     internal val networkTracker = app.ytmdesk.android.core.NetworkQualityTracker()
     internal val networkQuality = kotlinx.coroutines.flow.MutableStateFlow(app.ytmdesk.android.core.NetworkQuality.GOOD)

@@ -141,6 +141,8 @@ import app.ytmdesk.android.ui.DiscordCustomizationGroup
 import app.ytmdesk.android.ui.rememberCoverAccentColor
 import app.ytmdesk.android.ui.rememberDeskTypography
 import app.ytmdesk.android.ui.ShareLyricsDialog
+import app.ytmdesk.android.ui.LyricTimingEditorDialog
+import app.ytmdesk.android.ui.ExternalPlaylistImportDialog
 import app.ytmdesk.android.ui.deskGradient
 import androidx.compose.runtime.saveable.rememberSaveable
 import app.ytmdesk.android.ui.TranslationSettings
@@ -189,7 +191,11 @@ class MainActivity : FragmentActivity() {
     private var widgetRouteSeq = 0
     private var verifiedBetter by mutableIntStateOf(0)
     private val betterLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == RESULT_OK) verifiedBetter++
+        if (result.resultCode == RESULT_OK) {
+            val today = LocalDate.now().toString()
+            (application as DeskApplication).preferences.update { it.copy(lastBetterVerifiedDate = today) }
+            verifiedBetter++
+        }
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
@@ -241,21 +247,33 @@ class MainActivity : FragmentActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
-        if (!(application as DeskApplication).preferences.state.value.dailyBetterVerification) return
+        val deskApp = application as DeskApplication
+        val opts = deskApp.preferences.state.value
         if ("Better Lyrics" in getSharedPreferences("lyric-sources", MODE_PRIVATE)
                 .getStringSet("disabled", emptySet()).orEmpty()) return
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) return
         val network = getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val capabilities = network.getNetworkCapabilities(network.activeNetwork)
-        if (capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return
+        val isOnline = !opts.offlineMode && capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val today = LocalDate.now().toString()
-        if (getSharedPreferences("better-verification", MODE_PRIVATE).getString("lastOpened", null) != today)
+        val legacyDate = getSharedPreferences("better-verification", MODE_PRIVATE).getString("lastOpened", "").orEmpty()
+        val lastVerified = opts.lastBetterVerifiedDate.ifBlank { legacyDate }
+        if (app.ytmdesk.android.lyrics.LyricTimingLogic.shouldAutoVerifyBetterLyrics(
+                enabled = opts.dailyBetterVerification,
+                lastVerifiedDate = lastVerified,
+                todayDate = today,
+                isOnline = isOnline,
+            )
+        ) {
             openBetterVerification()
+        }
     }
 
     private fun openBetterVerification() {
+        val today = LocalDate.now().toString()
         getSharedPreferences("better-verification", MODE_PRIVATE).edit()
-            .putString("lastOpened", LocalDate.now().toString()).apply()
+            .putString("lastOpened", today).apply()
+        (application as DeskApplication).preferences.update { it.copy(lastBetterVerifiedDate = today) }
         betterLauncher.launch(Intent(this, app.ytmdesk.android.lyrics.LyricsAuthActivity::class.java))
     }
     private val discordAuthorization get() = (application as DeskApplication).discordAuthorization
@@ -2263,7 +2281,11 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
     var showEffects by remember { mutableStateOf(false) }
     var showOrder by remember { mutableStateOf(false) }
     var showLibrary by remember { mutableStateOf(false) }
+    var showExternalImport by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
+    if (showExternalImport) {
+        ExternalPlaylistImportDialog(vm, onDismiss = { showExternalImport = false })
+    }
     if (showLibrary) {
         LyricLibraryPanel(vm) { showLibrary = false }
         return
@@ -2615,13 +2637,19 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                     SettingsSwitch("每日启动时验证 Better Lyrics", options.dailyBetterVerification) { value ->
                                         update { it.copy(dailyBetterVerification = value) }
                                     }
-                                    Text("每天首次联网打开应用时显示验证。", color = Muted, fontSize = 13.sp)
-                                    OutlinedButton(onClick = verifyBetter) { Text("验证 Better Lyrics") }
+                                    val today = remember { LocalDate.now().toString() }
+                                    val statusText = when {
+                                        options.lastBetterVerifiedDate == today -> "今日已验证（$today）"
+                                        options.lastBetterVerifiedDate.isNotBlank() -> "上次验证：${options.lastBetterVerifiedDate}"
+                                        else -> "尚未验证 · 每天首次联网打开应用时自动验证"
+                                    }
+                                    Text(statusText, color = Muted, fontSize = 13.sp)
+                                    OutlinedButton(onClick = verifyBetter) { Text("立即验证 Better Lyrics") }
                                 }
-                                SettingsGroup("歌词库与预加载") {
+                                SettingsGroup("歌词缓存管理与预加载") {
                                     SettingsSwitch("预加载下一首歌词", options.lyricsPrefetch) { value -> update { it.copy(lyricsPrefetch = value) } }
                                     Text("手机播放时提前准备队列中的下一首。", color = Muted, fontSize = 13.sp)
-                                    OutlinedButton(onClick = { showLibrary = true }, modifier = Modifier.fillMaxWidth()) { Text("打开歌词库") }
+                                    OutlinedButton(onClick = { showLibrary = true }, modifier = Modifier.fillMaxWidth()) { Text("打开歌词缓存管理") }
                                 }
                                 SettingsGroup("显示") {
                                     SettingsSwitch("自动跟随当前句", options.lyricsFollow) { value -> update { it.copy(lyricsFollow = value) } }
@@ -2656,6 +2684,12 @@ private fun DeskSettingsPage(vm: DeskViewModel, theme: DeskTheme, setTheme: (Des
                                 }
                                 SettingsGroup("YouTube Music 账号") {
                                     TextButton(onClick = openAccount) { Text("管理账号与同步歌单") }
+                                }
+                                SettingsGroup("外部歌单导入与体检") {
+                                    Text("支持 Spotify / 网易云 / QQ 音乐 / Apple Music / YouTube 歌单链接与文本曲目导入。", color = Muted, fontSize = 13.sp)
+                                    OutlinedButton(onClick = { showExternalImport = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("打开外部歌单导入与体检")
+                                    }
                                 }
                             }
                             "外观" -> {
@@ -3668,6 +3702,14 @@ private fun LyricsPage(
         vm.preferences.setLyricOffset(trackId, offsetSource, offset)
     }
     val readings by vm.romanized.collectAsStateWithLifecycle()
+    val openEditorAction = {
+        val cur = state.current
+        val raw = state.candidates.firstOrNull { it.key == state.selectedSource }?.raw
+            ?.takeIf { it.trimStart().startsWith("[") || !it.trimStart().startsWith("{") }
+        lrcDraft = raw ?: (cur?.let { tr -> sourceLyrics?.let { app.ytmdesk.android.lyrics.formatLrc(tr.title, tr.artist, it) } } ?: "")
+        lrcEditorError = null
+        lrcEditorOpen = true
+    }
     Column(modifier.fillMaxWidth()) {
         val headerShape = RoundedCornerShape(if (compactLandscape) 12.dp else 16.dp)
         val choice = state.candidates.firstOrNull { it.key == state.selectedSource }
@@ -3777,14 +3819,6 @@ private fun LyricsPage(
             modifier = Modifier.weight(1f),
             compact = compactLandscape,
         )
-        val openEditorAction = {
-            val cur = state.current
-            val raw = state.candidates.firstOrNull { it.key == state.selectedSource }?.raw
-                ?.takeIf { it.trimStart().startsWith("[") || !it.trimStart().startsWith("{") }
-            lrcDraft = raw ?: (cur?.let { tr -> sourceLyrics?.let { app.ytmdesk.android.lyrics.formatLrc(tr.title, tr.artist, it) } } ?: "")
-            lrcEditorError = null
-            lrcEditorOpen = true
-        }
         val toggleOverlayAction = {
             if (!options.overlayEnabled && !android.provider.Settings.canDrawOverlays(context)) {
                 val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -3901,12 +3935,15 @@ private fun LyricsPage(
                     }
                 }
                 if (lyrics?.synced == true) item {
-                    val seconds = "%+.1f".format(offset / 1000.0)
-                    Text("当前版本校时 · $seconds 秒")
-                    Row {
-                        TextButton(onClick = { updateOffset(offset - 500) }) { Text("−0.5 秒") }
-                        TextButton(onClick = { updateOffset(0) }, enabled = offset != 0) { Text("重置") }
-                        TextButton(onClick = { updateOffset(offset + 500) }) { Text("+0.5 秒") }
+                    val offsetText = app.ytmdesk.android.lyrics.LyricTimingLogic.formatOffsetMs(offset)
+                    Text("当前版本校时 · $offsetText")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { updateOffset(offset - 500) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("-500ms") }
+                        TextButton(onClick = { updateOffset(offset - 100) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("-100ms") }
+                        TextButton(onClick = { updateOffset(0) }, enabled = offset != 0, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("重置") }
+                        TextButton(onClick = { updateOffset(offset + 100) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("+100ms") }
+                        TextButton(onClick = { updateOffset(offset + 500) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("+500ms") }
+                        TextButton(onClick = { sourcesOpen = false; openEditorAction() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("时间轴编辑器") }
                     }
                     val activeKey = state.selectedSource ?: state.candidates.firstOrNull { it.lyrics === sourceLyrics }?.key
                     if (activeKey?.startsWith("limusic:") == true) {
@@ -3965,130 +4002,17 @@ private fun LyricsPage(
         }
     }
     if (lrcEditorOpen) state.current?.let { track ->
-        var editorTab by remember { mutableStateOf(0) }
-        data class BeatLine(val timeMs: Long?, val voice: String, val text: String)
-        fun parseBeatLines(raw: String): List<BeatLine> {
-            val regex = Regex("^\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?](.*)$")
-            return raw.lines().filter { it.isNotBlank() && !it.trim().matches(Regex("^\\[(ti|ar|al|offset|by|re|ve):.*]$", RegexOption.IGNORE_CASE)) }
-                .map { ln ->
-                    val m = regex.matchEntire(ln.trim())
-                    if (m != null) {
-                        val ms = m.groupValues[1].toLong() * 60_000L + m.groupValues[2].toLong() * 1000L +
-                            m.groupValues[3].padEnd(3, '0').take(3).toLong()
-                        var body = m.groupValues[4].trim()
-                        var voice = ""
-                        when {
-                            body.startsWith("v2:", ignoreCase = true) -> { voice = "v2"; body = body.substring(3).trim() }
-                            body.startsWith("bg:", ignoreCase = true) -> { voice = "bg"; body = body.substring(3).trim() }
-                        }
-                        BeatLine(ms, voice, body)
-                    } else {
-                        BeatLine(null, "", ln.trim())
-                    }
-                }
-        }
-        fun buildLrcFromLines(items: List<BeatLine>): String = items.joinToString("\n") { item ->
-            val ms = (item.timeMs ?: 0L).coerceAtLeast(0L)
-            val stamp = "[%02d:%02d.%02d]".format(ms / 60_000, (ms % 60_000) / 1000, (ms % 1000) / 10)
-            val prefix = if (item.voice.isNotBlank()) "${item.voice}:" else ""
-            "$stamp$prefix${item.text}"
-        }
-        val beatLines = remember { mutableStateListOf<BeatLine>().apply { addAll(parseBeatLines(lrcDraft)) } }
-        var focusIdx by remember { mutableIntStateOf(0) }
-
-        Dialog(onDismissRequest = { lrcEditorOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(
-                modifier = Modifier.widthIn(max = 580.dp).fillMaxWidth(.95f).fillMaxHeight(.88f),
-                shape = RoundedCornerShape(24.dp),
-                color = colors.surface,
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RawText("${strings("歌词时间轴打轴编辑器")} · ${track.title}", fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = editorTab == 0, onClick = {
-                            if (editorTab == 1) {
-                                beatLines.clear()
-                                beatLines.addAll(parseBeatLines(lrcDraft))
-                                focusIdx = focusIdx.coerceIn(0, (beatLines.size - 1).coerceAtLeast(0))
-                            }
-                            editorTab = 0
-                        }, label = { Text("敲击打轴 (Beat-Tap)") })
-                        FilterChip(selected = editorTab == 1, onClick = {
-                            if (editorTab == 0 && beatLines.isNotEmpty()) {
-                                lrcDraft = buildLrcFromLines(beatLines)
-                            }
-                            editorTab = 1
-                        }, label = { Text("LRC 源码编辑") })
-                    }
-                    if (editorTab == 0) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = vm::toggle) { Text(if (state.playing) "暂停播放" else "开始播放") }
-                            Text(time(state.position), fontWeight = FontWeight.SemiBold, color = colors.primary)
-                            Spacer(Modifier.weight(1f))
-                            Button(
-                                enabled = focusIdx in beatLines.indices,
-                                onClick = {
-                                    if (focusIdx in beatLines.indices) {
-                                        beatLines[focusIdx] = beatLines[focusIdx].copy(timeMs = state.position)
-                                        if (focusIdx + 1 < beatLines.size) focusIdx++
-                                    }
-                                },
-                            ) { Text("敲击打轴 (Stamp)") }
-                        }
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            itemsIndexed(beatLines) { idx, item ->
-                                val focused = idx == focusIdx
-                                Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .background(if (focused) colors.primaryContainer else Color.Transparent)
-                                        .clickable { focusIdx = idx }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    val tLabel = item.timeMs?.let { "[%02d:%02d.%01d]".format(it / 60_000, (it % 60_000) / 1000, (it % 1000) / 100) } ?: "[未打轴]"
-                                    Text(tLabel, fontSize = 11.sp, color = if (item.timeMs != null) colors.primary else Muted, modifier = Modifier.width(68.dp))
-                                    RawText(item.text.ifBlank { "♪" }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                                    TextButton(onClick = {
-                                        val nextV = when (item.voice) { "" -> "v2"; "v2" -> "bg"; else -> "" }
-                                        beatLines[idx] = item.copy(voice = nextV)
-                                    }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                        Text(when (item.voice) { "v2" -> "对唱"; "bg" -> "和声"; else -> "主唱" }, fontSize = 11.sp)
-                                    }
-                                    TextButton(onClick = {
-                                        beatLines[idx] = item.copy(timeMs = ((item.timeMs ?: state.position) - 100L).coerceAtLeast(0L))
-                                    }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("-0.1s", fontSize = 11.sp) }
-                                    TextButton(onClick = {
-                                        beatLines[idx] = item.copy(timeMs = (item.timeMs ?: state.position) + 100L)
-                                    }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("+0.1s", fontSize = 11.sp) }
-                                }
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = lrcDraft,
-                            onValueChange = { lrcDraft = it; lrcEditorError = null },
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            label = { Text("输入 [mm:ss.xx] 或 [mm:ss.xx]v2:/bg: 歌词") },
-                        )
-                    }
-                    lrcEditorError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { lrcEditorOpen = false }) { Text("取消") }
-                        Spacer(Modifier.width(8.dp))
-                        Button(onClick = {
-                            val finalRaw = if (editorTab == 0 && beatLines.isNotEmpty()) buildLrcFromLines(beatLines) else lrcDraft
-                            lrcScope.launch {
-                                try {
-                                    vm.saveEditedLyrics(track, finalRaw)
-                                    lrcEditorOpen = false
-                                } catch (e: CancellationException) { throw e }
-                                catch (e: Exception) { lrcEditorError = e.message ?: "无法解析或保存该 LRC。" }
-                            }
-                        }) { Text("保存并固定") }
-                    }
-                }
-            }
-        }
+        LyricTimingEditorDialog(
+            track = track,
+            initialDraft = lrcDraft,
+            playing = state.playing,
+            positionMs = state.position,
+            offsetMs = offset,
+            onOffsetChange = { ms -> updateOffset(ms) },
+            onTogglePlay = vm::toggle,
+            onSave = { finalRaw -> vm.saveEditedLyrics(track, finalRaw) },
+            onDismiss = { lrcEditorOpen = false },
+        )
     }
     if (diagOpen) {
         AlertDialog(
