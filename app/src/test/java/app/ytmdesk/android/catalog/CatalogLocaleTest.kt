@@ -52,6 +52,37 @@ class CatalogLocaleTest {
             catalogLocale(YouTubeLocale(gl = "", hl = "und")))
     }
 
+    @Test fun unsupportedRegionsFallbackToUsWhileKeepingLanguage() {
+        assertEquals(YouTubeLocale(gl = "US", hl = "zh-CN"),
+            catalogLocale(YouTubeLocale(gl = "CN", hl = "zh-CN")))
+        assertEquals(YouTubeLocale(gl = "US", hl = "zh-CN"),
+            catalogLocale(YouTubeLocale(gl = "", hl = "zh-CN")))
+        assertEquals(YouTubeLocale(gl = "US", hl = "en-US"),
+            catalogLocale(YouTubeLocale(gl = "CN", hl = "en-US")))
+        assertEquals(YouTubeLocale(gl = "US", hl = "en-US"),
+            catalogLocale(YouTubeLocale(gl = "RU", hl = "ru-RU")))
+    }
+
+    @Test fun unsupportedRegionRetriesWithUsRegionEvenInEnglish() = runBlocking {
+        val requests = mutableListOf<Request>()
+        createYouTubeHttpClient {
+            config {
+                addInterceptor { chain ->
+                    val request = chain.request()
+                    requests.add(request)
+                    reply(request, if (requests.size == 1) 400 else 200)
+                }
+            }
+        }.use { http ->
+            val sdk = InnerTube(http).apply { locale = YouTubeLocale(gl = "CN", hl = "en-US") }
+            assertEquals("{}", sdk.browse(YouTubeClient.WEB_REMIX, browseId = "FEmusic_home", setLogin = false).bodyAsText())
+        }
+        assertEquals(2, requests.size)
+        val retryClient = payload(requests[1]).getValue("context").jsonObject.getValue("client").jsonObject
+        assertEquals("US", retryClient.getValue("gl").jsonPrimitive.content)
+        assertEquals("en-US", retryClient.getValue("hl").jsonPrimitive.content)
+    }
+
     @Test fun innerTubeCatalogReadsRetryInEnglishWithTheSameRegionAndPayload() = runBlocking {
         val requests = mutableListOf<Request>()
         createYouTubeHttpClient {

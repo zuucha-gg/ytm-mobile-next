@@ -14,17 +14,21 @@ import okio.Buffer
 import java.util.Locale
 
 private const val defaultCatalogLanguage = "en-US"
+private const val defaultCatalogRegion = "US"
 private val catalogCountries = Locale.getISOCountries().toSet()
+// YouTube Music InnerTube browse rejects these regions with HTTP 400 INVALID_ARGUMENT.
+private val unsupportedCatalogRegions = setOf("CN", "KP", "IR", "SY", "CU", "RU")
 
 internal fun catalogLocale(deviceLocale: YouTubeLocale): YouTubeLocale {
     val deviceLanguage = Locale.forLanguageTag(deviceLocale.hl.replace('_', '-'))
-    val region = deviceLocale.gl.uppercase(Locale.ROOT).takeIf { it in catalogCountries }
-        ?: deviceLanguage.country.takeIf { it in catalogCountries } ?: "US"
+    val rawRegion = deviceLocale.gl.uppercase(Locale.ROOT).takeIf { it in catalogCountries }
+        ?: deviceLanguage.country.takeIf { it in catalogCountries } ?: defaultCatalogRegion
+    val region = if (rawRegion in unsupportedCatalogRegions) defaultCatalogRegion else rawRegion
     val language = when (deviceLanguage.language) {
         "zh" -> when (deviceLanguage.script) {
             "Hant" -> "zh-TW"
             "Hans" -> "zh-CN"
-            else -> if (region in setOf("TW", "HK", "MO")) "zh-TW" else "zh-CN"
+            else -> if (rawRegion in setOf("TW", "HK", "MO")) "zh-TW" else "zh-CN"
         }
         "ja", "ko", "ms" -> deviceLanguage.language
         else -> defaultCatalogLanguage
@@ -68,12 +72,22 @@ internal object CatalogLocaleFallback : Interceptor {
         val context = payload["context"] as? JsonObject ?: return null
         val client = context["client"] as? JsonObject ?: return null
         val language = (client["hl"] as? JsonPrimitive)?.content ?: return null
-        if (language == defaultCatalogLanguage) return null
-        val englishClient = JsonObject(client + ("hl" to JsonPrimitive(defaultCatalogLanguage)))
-        val englishContext = JsonObject(context + ("client" to englishClient))
+        val region = (client["gl"] as? JsonPrimitive)?.content?.uppercase(Locale.ROOT)
+        val needsRegionFallback = region != null && region in unsupportedCatalogRegions
+        val needsLanguageFallback = language != defaultCatalogLanguage
+        if (!needsLanguageFallback && !needsRegionFallback) return null
+        val updatedClient = buildMap {
+            putAll(client)
+            if (needsLanguageFallback) put("hl", JsonPrimitive(defaultCatalogLanguage))
+            if (needsRegionFallback) put("gl", JsonPrimitive(defaultCatalogRegion))
+        }
+        val englishContext = JsonObject(context + ("client" to JsonObject(updatedClient)))
         val englishPayload = JsonObject(payload + ("context" to englishContext))
-        return request.newBuilder()
-            .header("Accept-Language", defaultCatalogLanguage)
+        val builder = request.newBuilder()
+        if (needsLanguageFallback) {
+            builder.header("Accept-Language", defaultCatalogLanguage)
+        }
+        return builder
             .post(englishPayload.toString().toRequestBody(type))
             .build()
     }

@@ -798,8 +798,9 @@ public actor YTMClient {
         } else {
             hl = "en"
         }
-        let region = Locale.current.region?.identifier ?? "US"
-        let gl = region.count == 2 ? region : "US"
+        let rawRegion = (Locale.current.region?.identifier ?? "US").uppercased()
+        let unsupportedRegions: Set<String> = ["CN", "KP", "IR", "SY", "CU", "RU"]
+        let gl = (rawRegion.count == 2 && !unsupportedRegions.contains(rawRegion)) ? rawRegion : "US"
         return (hl, gl)
     }
 
