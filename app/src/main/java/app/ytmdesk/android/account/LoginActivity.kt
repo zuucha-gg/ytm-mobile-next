@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -18,6 +19,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import app.ytmdesk.android.DeskApplication
 import app.ytmdesk.android.core.Diagnostics
@@ -46,15 +50,12 @@ class LoginActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(EXTRA_FRESH_LOGIN, false) == true) {
-            runCatching {
-                val cm = CookieManager.getInstance()
-                cm.removeAllCookies(null)
-                cm.flush()
-                WebStorage.getInstance().deleteAllData()
-            }
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
-        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
         status = TextView(this).apply { text = strings("正在打开 Google 登录。") }
         save = Button(this).apply {
             text = strings("完成登录并返回")
@@ -81,7 +82,31 @@ class LoginActivity : ComponentActivity() {
         root.addView(save)
         root.addView(controls)
         setContentView(root)
-        createWebView()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val view = web
+                if (view != null && view.canGoBack()) {
+                    view.goBack()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+        if (intent?.getBooleanExtra(EXTRA_FRESH_LOGIN, false) == true) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                WebStorage.getInstance().deleteAllData()
+                cm.removeAllCookies {
+                    runCatching { cm.flush() }
+                    if (!isFinishing && !isDestroyed && web == null) createWebView()
+                }
+            }.onFailure {
+                createWebView()
+            }
+        } else {
+            createWebView()
+        }
     }
 
     private fun createWebView() {
@@ -93,10 +118,12 @@ class LoginActivity : ComponentActivity() {
                 includeNetwork = true)
             val view = WebView(this)
             web = view
+            cookieManager.setAcceptThirdPartyCookies(view, true)
             view.settings.javaScriptEnabled = true
             view.settings.domStorageEnabled = true
             view.settings.allowFileAccess = false
             view.settings.allowContentAccess = false
+            view.webChromeClient = WebChromeClient()
             view.webViewClient = loginClient
             root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
             view.loadUrl(SIGN_IN)
@@ -111,9 +138,10 @@ class LoginActivity : ComponentActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url
             val host = url.host.orEmpty()
-            val allowed = url.scheme == "https" &&
-                (host == "google.com" || host.endsWith(".google.com") || host == "youtube.com" || host.endsWith(".youtube.com"))
-            if (!allowed && request.isForMainFrame) Diagnostics.record("account.login.navigation_blocked")
+            val allowed = isAllowedLoginNavigation(url.scheme, host)
+            if (!allowed && request.isForMainFrame) {
+                Diagnostics.record("account.login.navigation_blocked", operation = host.take(64))
+            }
             return !allowed
         }
 
@@ -257,7 +285,7 @@ class LoginActivity : ComponentActivity() {
     companion object {
         const val EXTRA_FRESH_LOGIN = "fresh_login"
         private const val MUSIC_HOST = "music.youtube.com"
-        private const val SIGN_IN = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
+        private const val SIGN_IN = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
         private const val READ_MUSIC_CONFIG = """(function () {
           function read(key) {
             var ytcfg = window.ytcfg;
