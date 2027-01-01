@@ -15,8 +15,10 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -40,6 +42,7 @@ import org.json.JSONTokener
 class LoginActivity : ComponentActivity() {
     private lateinit var root: LinearLayout
     private lateinit var status: TextView
+    private lateinit var progressBar: ProgressBar
     private lateinit var save: Button
     private var web: WebView? = null
     private var lastStage: String? = null
@@ -56,7 +59,17 @@ class LoginActivity : ComponentActivity() {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
         status = TextView(this).apply { text = strings("正在打开 Google 登录。") }
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = false
+            visibility = View.GONE
+        }
         save = Button(this).apply {
             text = strings("完成登录并返回")
             isEnabled = false
@@ -78,9 +91,11 @@ class LoginActivity : ComponentActivity() {
                 }
             })
         }
-        root.addView(status)
-        root.addView(save)
-        root.addView(controls)
+        header.addView(status)
+        header.addView(save)
+        header.addView(controls)
+        root.addView(header)
+        root.addView(progressBar, LinearLayout.LayoutParams(-1, (3 * resources.displayMetrics.density).toInt().coerceAtLeast(4)))
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -123,7 +138,13 @@ class LoginActivity : ComponentActivity() {
             view.settings.domStorageEnabled = true
             view.settings.allowFileAccess = false
             view.settings.allowContentAccess = false
-            view.webChromeClient = WebChromeClient()
+            view.settings.setSupportMultipleWindows(false)
+            view.webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    progressBar.progress = newProgress
+                    progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                }
+            }
             view.webViewClient = loginClient
             root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
             view.loadUrl(SIGN_IN)
@@ -158,7 +179,15 @@ class LoginActivity : ComponentActivity() {
         override fun onPageFinished(view: WebView, url: String) {
             val uri = Uri.parse(url)
             if (failedNavigation) return
-            if (uri.host == MUSIC_HOST && !savingSession) {
+            val host = uri.host.orEmpty()
+            if ((host == "www.youtube.com" || host == "m.youtube.com") && !savingSession) {
+                val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+                if (hasSupportedLoginCookie(cookie)) {
+                    view.loadUrl("https://music.youtube.com/")
+                    return
+                }
+            }
+            if (host == MUSIC_HOST && !savingSession) {
                 val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
                 if (hasSupportedLoginCookie(cookie)) {
                     stopAutoCookiePoll()
@@ -232,6 +261,7 @@ class LoginActivity : ComponentActivity() {
         if (savingSession) return
         if (view.url?.let { Uri.parse(it).host } != MUSIC_HOST) return
         val manager = CookieManager.getInstance()
+        runCatching { manager.flush() }
         val cookie = manager.getCookie("https://music.youtube.com").orEmpty()
         if (!hasSupportedLoginCookie(cookie)) {
             Diagnostics.record("account.login.session_missing")
@@ -278,6 +308,7 @@ class LoginActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopAutoCookiePoll()
         web?.let(::closeView)
         super.onDestroy()
     }
