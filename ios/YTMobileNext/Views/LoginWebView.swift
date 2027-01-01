@@ -23,7 +23,7 @@ struct LoginSheetView: View {
                 if isLoadingPage && loadProgress > 0 && loadProgress < 1 {
                     ProgressView(value: loadProgress)
                         .progressViewStyle(.linear)
-                        .tint(palette.accent)
+                        .tint(palette.primary)
                 }
                 ZStack {
                     LoginWebView(
