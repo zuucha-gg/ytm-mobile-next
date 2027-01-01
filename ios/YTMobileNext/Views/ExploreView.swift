@@ -27,6 +27,8 @@ struct ExploreView: View {
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
+                musicReelsBanner(palette: palette)
+
                 quickCategoryGrid(palette: palette)
 
                 if let activeCat = selectedCategory {
@@ -69,6 +71,49 @@ struct ExploreView: View {
         .task {
             await store.loadExplore()
         }
+    }
+
+    private func musicReelsBanner(palette: ThemePalette) -> some View {
+        NavigationLink {
+            MusicReelsView()
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.primary)
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "play.rectangle.on.rectangle.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(palette.onPrimary)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.t("reels.title"))
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(store.t("reels.subtitle"))
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(palette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(palette.outline.opacity(0.6), lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
     }
 
     private func quickCategoryGrid(palette: ThemePalette) -> some View {

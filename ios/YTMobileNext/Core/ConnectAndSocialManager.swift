@@ -219,6 +219,76 @@ public final class ConnectClient: ObservableObject {
 
 // MARK: - Listen Together Room Client
 
+public struct ListenTogetherChatMessage: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let sender: String
+    public let text: String
+    public let timestamp: TimeInterval
+    public let isReaction: Bool
+    public let reactionSymbol: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        sender: String,
+        text: String,
+        timestamp: TimeInterval = Date().timeIntervalSince1970,
+        isReaction: Bool = false,
+        reactionSymbol: String? = nil
+    ) {
+        self.id = id
+        self.sender = sender
+        self.text = text
+        self.timestamp = timestamp
+        self.isReaction = isReaction
+        self.reactionSymbol = reactionSymbol
+    }
+}
+
+public enum ListenTogetherReaction: String, CaseIterable, Identifiable, Sendable {
+    case heart
+    case flame
+    case clap
+    case sparkles
+    case music
+    case star
+
+    public var id: String { rawValue }
+
+    public var symbolName: String {
+        switch self {
+        case .heart: return "heart.fill"
+        case .flame: return "flame.fill"
+        case .clap: return "hands.clap.fill"
+        case .sparkles: return "sparkles"
+        case .music: return "music.note"
+        case .star: return "star.fill"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .heart: return "Love"
+        case .flame: return "Fire"
+        case .clap: return "Clap"
+        case .sparkles: return "Vibe"
+        case .music: return "Jam"
+        case .star: return "Star"
+        }
+    }
+}
+
+public struct ListenTogetherReactionBurst: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let symbolName: String
+    public let sender: String
+
+    public init(id: UUID = UUID(), symbolName: String, sender: String) {
+        self.id = id
+        self.symbolName = symbolName
+        self.sender = sender
+    }
+}
+
 public struct ListenTogetherRoomState: Codable, Equatable, Sendable {
     public var roomCode: String
     public var hostName: String
@@ -229,6 +299,7 @@ public struct ListenTogetherRoomState: Codable, Equatable, Sendable {
     public var trackArtwork: String
     public var isPlaying: Bool
     public var position: Double
+    public var messages: [ListenTogetherChatMessage]
 
     public init(
         roomCode: String = "",
@@ -239,7 +310,8 @@ public struct ListenTogetherRoomState: Codable, Equatable, Sendable {
         trackArtist: String = "",
         trackArtwork: String = "",
         isPlaying: Bool = false,
-        position: Double = 0
+        position: Double = 0,
+        messages: [ListenTogetherChatMessage] = []
     ) {
         self.roomCode = roomCode
         self.hostName = hostName
@@ -250,6 +322,25 @@ public struct ListenTogetherRoomState: Codable, Equatable, Sendable {
         self.trackArtwork = trackArtwork
         self.isPlaying = isPlaying
         self.position = position
+        self.messages = messages
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case roomCode, hostName, participants, trackId, trackTitle, trackArtist, trackArtwork, isPlaying, position, messages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.roomCode = try c.decodeIfPresent(String.self, forKey: .roomCode) ?? ""
+        self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
+        self.participants = try c.decodeIfPresent([String].self, forKey: .participants) ?? []
+        self.trackId = try c.decodeIfPresent(String.self, forKey: .trackId) ?? ""
+        self.trackTitle = try c.decodeIfPresent(String.self, forKey: .trackTitle) ?? ""
+        self.trackArtist = try c.decodeIfPresent(String.self, forKey: .trackArtist) ?? ""
+        self.trackArtwork = try c.decodeIfPresent(String.self, forKey: .trackArtwork) ?? ""
+        self.isPlaying = try c.decodeIfPresent(Bool.self, forKey: .isPlaying) ?? false
+        self.position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
+        self.messages = try c.decodeIfPresent([ListenTogetherChatMessage].self, forKey: .messages) ?? []
     }
 }
 
@@ -267,6 +358,8 @@ public final class ListenTogetherClient: ObservableObject {
     @Published public private(set) var isInRoom: Bool = false
     @Published public private(set) var isHost: Bool = false
     @Published public private(set) var roomState: ListenTogetherRoomState = ListenTogetherRoomState()
+    @Published public private(set) var chatMessages: [ListenTogetherChatMessage] = []
+    @Published public private(set) var activeReactionBursts: [ListenTogetherReactionBurst] = []
     @Published public private(set) var statusText: String = "未加入一起听房间"
 
     public var onRemoteSyncTrack: (@MainActor (Track, Double, Bool) -> Void)?
@@ -329,7 +422,73 @@ public final class ListenTogetherClient: ObservableObject {
         isInRoom = false
         isHost = false
         roomState = ListenTogetherRoomState()
+        chatMessages = []
+        activeReactionBursts = []
         statusText = "已离开房间"
+    }
+
+    public func sendChatMessage(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isInRoom, !trimmed.isEmpty else { return }
+        let sender = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iOS Listener" : displayName
+        let msg = ListenTogetherChatMessage(sender: sender, text: trimmed)
+        appendMessage(msg)
+        if let base = normalizedServerURL() {
+            await postChatMessage(msg, to: base)
+            if isHost {
+                await pushHostState(to: base)
+            }
+        }
+    }
+
+    public func sendReaction(_ reaction: ListenTogetherReaction) async {
+        guard isInRoom else { return }
+        let sender = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iOS Listener" : displayName
+        let msg = ListenTogetherChatMessage(
+            sender: sender,
+            text: reaction.label,
+            isReaction: true,
+            reactionSymbol: reaction.symbolName
+        )
+        appendMessage(msg)
+        triggerReactionBurst(symbolName: reaction.symbolName, sender: sender)
+        if let base = normalizedServerURL() {
+            await postChatMessage(msg, to: base)
+            if isHost {
+                await pushHostState(to: base)
+            }
+        }
+    }
+
+    private func appendMessage(_ msg: ListenTogetherChatMessage) {
+        guard !chatMessages.contains(where: { $0.id == msg.id }) else { return }
+        chatMessages.append(msg)
+        if chatMessages.count > 80 {
+            chatMessages = Array(chatMessages.suffix(80))
+        }
+        roomState.messages = chatMessages
+    }
+
+    private func triggerReactionBurst(symbolName: String, sender: String) {
+        let burst = ListenTogetherReactionBurst(symbolName: symbolName, sender: sender)
+        activeReactionBursts.append(burst)
+        if activeReactionBursts.count > 8 {
+            activeReactionBursts.removeFirst(activeReactionBursts.count - 8)
+        }
+        let burstId = burst.id
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            self?.activeReactionBursts.removeAll { $0.id == burstId }
+        }
+    }
+
+    private func postChatMessage(_ msg: ListenTogetherChatMessage, to base: URL) async {
+        guard let url = URL(string: "\(base.absoluteString)/api/rooms/\(roomState.roomCode)/chat") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONEncoder().encode(msg)
+        _ = try? await session.data(for: req)
     }
 
     public func broadcastHostUpdate(track: Track?, position: Double, isPlaying: Bool) {
@@ -392,7 +551,18 @@ public final class ListenTogetherClient: ObservableObject {
             return
         }
         let trackChanged = remote.trackId != roomState.trackId
+        let existingIds = Set(chatMessages.map(\.id))
         roomState = remote
+        for msg in remote.messages where !existingIds.contains(msg.id) {
+            chatMessages.append(msg)
+            if msg.isReaction, let sym = msg.reactionSymbol {
+                triggerReactionBurst(symbolName: sym, sender: msg.sender)
+            }
+        }
+        if chatMessages.count > 80 {
+            chatMessages = Array(chatMessages.suffix(80))
+        }
+        roomState.messages = chatMessages
         if !remote.trackId.isEmpty && (trackChanged || abs(remote.position - roomState.position) > 3.0) {
             let track = Track(
                 id: remote.trackId,

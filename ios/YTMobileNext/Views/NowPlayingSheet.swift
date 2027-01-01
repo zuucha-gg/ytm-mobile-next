@@ -23,6 +23,9 @@ struct NowPlayingSheet: View {
     @State private var showLyricSources = false
     @State private var showLyricTiming = false
     @State private var showLyricPoster = false
+    @State private var coverDragOffset: CGFloat = 0
+    @State private var seekIndicator: (symbol: String, text: String)? = nil
+    @State private var seekIndicatorTask: Task<Void, Never>?
 
     private let vinylTimer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
@@ -67,6 +70,8 @@ struct NowPlayingSheet: View {
                 if let track {
                     mainStage(track: track, palette: palette)
                         .frame(maxHeight: .infinity)
+
+                    glassFeaturePillsRow(palette: palette)
 
                     trackInfoAndActions(track: track, palette: palette)
 
@@ -183,15 +188,79 @@ struct NowPlayingSheet: View {
         case .cover:
             VStack {
                 Spacer(minLength: 8)
-                ArtworkImage(urlString: track.artwork, trackId: track.id, cornerRadius: 22)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: 320, maxHeight: 320)
-                    .shadow(color: Color.black.opacity(0.35), radius: 22, y: 12)
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            displayMode = .vinyl
+                ZStack {
+                    ArtworkImage(urlString: track.artwork, trackId: track.id, cornerRadius: 22)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: 320, maxHeight: 320)
+                        .shadow(color: Color.black.opacity(0.35), radius: 22, y: 12)
+                        .overlay(
+                            HStack(spacing: 0) {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) {
+                                        performDoubleTapSeek(delta: -10)
+                                    }
+                                    .onTapGesture(count: 1) {
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            displayMode = .vinyl
+                                        }
+                                    }
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) {
+                                        performDoubleTapSeek(delta: 10)
+                                    }
+                                    .onTapGesture(count: 1) {
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            displayMode = .vinyl
+                                        }
+                                    }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        )
+
+                    if let indicator = seekIndicator {
+                        HStack(spacing: 6) {
+                            Image(systemName: indicator.symbol)
+                                .font(.title3.weight(.bold))
+                            Text(indicator.text)
+                                .font(.headline.monospacedDigit().weight(.bold))
                         }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8))
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .allowsHitTesting(false)
                     }
+                }
+                .offset(x: coverDragOffset)
+                .rotationEffect(.degrees(Double(coverDragOffset) * 0.03))
+                .gesture(
+                    DragGesture(minimumDistance: 20)
+                        .onChanged { value in
+                            if abs(value.translation.width) > abs(value.translation.height) {
+                                coverDragOffset = value.translation.width * 0.65
+                            }
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            if abs(dx) > abs(value.translation.height) {
+                                if dx < -70 {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    store.nextTrack()
+                                } else if dx > 70 {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    store.previousTrack()
+                                }
+                            }
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
+                                coverDragOffset = 0
+                            }
+                        }
+                )
+                .animation(.easeOut(duration: 0.18), value: seekIndicator?.text)
                 Spacer(minLength: 8)
             }
 
@@ -431,6 +500,109 @@ struct NowPlayingSheet: View {
                 }
                 Spacer()
             }
+        }
+    }
+
+    private func performDoubleTapSeek(delta: TimeInterval) {
+        let target = max(0, min(effectiveDuration, store.position + delta))
+        store.seek(to: target)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let symbol = delta < 0 ? "gobackward.10" : "goforward.10"
+        let text = delta < 0 ? "-10s" : "+10s"
+        seekIndicator = (symbol, text)
+        seekIndicatorTask?.cancel()
+        seekIndicatorTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 850_000_000)
+            if !Task.isCancelled {
+                seekIndicator = nil
+            }
+        }
+    }
+
+    private func glassFeaturePillsRow(palette: ThemePalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // 1. Best Part (跳到高潮) glass pill
+                Button {
+                    Task { await store.jumpToBestPart() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if store.isLoadingBestPart {
+                            ProgressView()
+                                .scaleEffect(0.7)
+                                .tint(palette.primary)
+                        } else {
+                            Image(systemName: "flame.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.error)
+                        }
+                        Text(store.t("player.best_part"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        if let best = store.bestPartSeconds {
+                            Text(Formatters.duration(best))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.outline.opacity(0.65), lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+
+                // 2. One-Tap Vibe Presets quick menu
+                Menu {
+                    ForEach(VibePreset.allCases) { vibe in
+                        Button {
+                            store.effects.applyVibePreset(vibe)
+                            store.showToast("\(store.t("vibe.applied")): \(store.t(vibe.localizationKey))")
+                        } label: {
+                            Label(
+                                "\(store.t(vibe.localizationKey)) (\(String(format: "%.2gx", vibe.speed)))",
+                                systemImage: store.effects.activeVibe == vibe ? "checkmark" : vibe.iconName
+                            )
+                        }
+                    }
+                } label: {
+                    let active = store.effects.activeVibe
+                    HStack(spacing: 5) {
+                        Image(systemName: active.iconName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(active == .normal ? palette.textSecondary : palette.primary)
+                        Text(store.t(active.localizationKey))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(active == .normal ? palette.textPrimary : palette.primary)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            active == .normal ? palette.outline.opacity(0.65) : palette.primary.opacity(0.7),
+                            lineWidth: 0.7
+                        )
+                    )
+                }
+
+                // 3. Audio Format glass pill
+                if let format = store.currentAudioFormat {
+                    HStack(spacing: 5) {
+                        Image(systemName: format.isOffline ? "arrow.down.circle.fill" : "hifispeaker.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(format.isOffline ? palette.tertiary : palette.primary)
+                        Text(format.badgeText)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.outline.opacity(0.65), lineWidth: 0.7))
+                }
+            }
+            .padding(.vertical, 2)
         }
     }
 

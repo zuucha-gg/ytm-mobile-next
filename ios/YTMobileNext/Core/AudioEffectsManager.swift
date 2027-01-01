@@ -145,6 +145,62 @@ public struct PlaybackAlarmConfig: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - One-Tap Vibe Presets
+
+public enum VibePreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case normal
+    case slowedReverb
+    case nightcore
+
+    public var id: String { rawValue }
+
+    public var localizationKey: String {
+        switch self {
+        case .normal: return "vibe.normal"
+        case .slowedReverb: return "vibe.slowed_reverb"
+        case .nightcore: return "vibe.nightcore"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .normal: return "waveform"
+        case .slowedReverb: return "moon.haze.fill"
+        case .nightcore: return "bolt.fill"
+        }
+    }
+
+    public var speed: Double {
+        switch self {
+        case .normal: return 1.0
+        case .slowedReverb: return 0.85
+        case .nightcore: return 1.22
+        }
+    }
+
+    /// 10-band EQ contour tailored for each vibe preset.
+    public var eqBands: [Double] {
+        switch self {
+        case .normal:
+            return EQPreset.flat.defaultBands
+        case .slowedReverb:
+            // Warm bass/mid contour + subtle ambient roll-off
+            return [4.2, 3.6, 2.8, 1.8, 1.0, 0.2, -0.8, -1.6, -2.2, -2.6]
+        case .nightcore:
+            // Crisp bright upper-mid & treble contour
+            return [1.2, 0.8, 0.0, -0.6, 0.8, 2.2, 3.4, 4.0, 3.6, 3.0]
+        }
+    }
+
+    public var ambientBoostMultiplier: Float {
+        switch self {
+        case .normal: return 1.0
+        case .slowedReverb: return 1.06
+        case .nightcore: return 1.02
+        }
+    }
+}
+
 // MARK: - AudioEffectsManager
 
 @MainActor
@@ -154,7 +210,14 @@ public final class AudioEffectsManager: ObservableObject {
     private static let normDefaultsKey = "ytm_mobile_next_loudness_norm"
     private static let hapticsDefaultsKey = "ytm_mobile_next_music_haptics"
     private static let alarmDefaultsKey = "ytm_mobile_next_playback_alarm"
+    private static let vibeDefaultsKey = "ytm_mobile_next_vibe_preset"
     private static let alarmNotificationId = "app.ytmdesk.ios.playback_alarm"
+
+    @Published public private(set) var activeVibe: VibePreset = .normal {
+        didSet {
+            UserDefaults.standard.set(activeVibe.rawValue, forKey: Self.vibeDefaultsKey)
+        }
+    }
 
     @Published public var eqState: EQState = EQState() {
         didSet { persistEQ() }
@@ -224,6 +287,10 @@ public final class AudioEffectsManager: ObservableObject {
            let decodedAlarm = try? JSONDecoder().decode(PlaybackAlarmConfig.self, from: alarmData) {
             self.alarmConfig = decodedAlarm
         }
+        if let savedVibe = UserDefaults.standard.string(forKey: Self.vibeDefaultsKey),
+           let vibe = VibePreset(rawValue: savedVibe) {
+            self.activeVibe = vibe
+        }
     }
 
     private func persistEQ() {
@@ -261,11 +328,27 @@ public final class AudioEffectsManager: ObservableObject {
 
     public func resetEQ() {
         eqState = EQState(enabled: false, preset: .flat, bands: EQPreset.flat.defaultBands)
+        if activeVibe != .normal {
+            activeVibe = .normal
+        }
     }
 
-    /// Computes effective output volume multiplier accounting for loudness normalization & EQ headroom.
+    public func applyVibePreset(_ vibe: VibePreset) {
+        activeVibe = vibe
+        playbackSpeed = vibe.speed
+        switch vibe {
+        case .normal:
+            eqState = EQState(enabled: false, preset: .flat, bands: EQPreset.flat.defaultBands)
+        case .slowedReverb, .nightcore:
+            eqState = EQState(enabled: true, preset: .custom, bands: vibe.eqBands)
+        }
+        onAudioSettingsChanged?()
+    }
+
+    /// Computes effective output volume multiplier accounting for loudness normalization, vibe contour & EQ headroom.
     public var effectiveVolumeMultiplier: Float {
         var gain: Float = loudnessNormalization ? 0.85 : 1.0
+        gain = min(1.0, gain * activeVibe.ambientBoostMultiplier)
         if eqState.enabled {
             let maxBoost = eqState.bands.max() ?? 0
             if maxBoost > 2.0 {

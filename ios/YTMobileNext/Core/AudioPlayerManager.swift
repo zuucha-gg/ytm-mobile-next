@@ -4,6 +4,54 @@ import Foundation
 import MediaPlayer
 import UIKit
 
+public struct AudioFormatInfo: Equatable, Sendable {
+    public let codec: String
+    public let bitrateKbps: Int?
+    public let isOffline: Bool
+
+    public init(codec: String, bitrateKbps: Int? = nil, isOffline: Bool = false) {
+        self.codec = codec
+        self.bitrateKbps = bitrateKbps
+        self.isOffline = isOffline
+    }
+
+    public var badgeText: String {
+        if isOffline {
+            return codec == "OFFLINE" ? "OFFLINE" : "OFFLINE · \(codec)"
+        }
+        if let kbps = bitrateKbps, kbps > 0 {
+            return "\(codec) · \(kbps)k"
+        }
+        return codec
+    }
+
+    public static func from(stream: ResolvedAudioStream) -> AudioFormatInfo {
+        let lower = stream.mimeType.lowercased()
+        let codec: String
+        if stream.isHLS || lower.contains("mpegurl") {
+            codec = "HLS"
+        } else if lower.contains("opus") {
+            codec = "OPUS"
+        } else if lower.contains("mp4a") || lower.contains("aac") {
+            codec = "AAC"
+        } else if lower.contains("audio/mp4") || lower.contains("m4a") {
+            codec = "M4A"
+        } else if lower.contains("webm") {
+            codec = "WEBM"
+        } else {
+            codec = "AUDIO"
+        }
+        let kbps: Int? = stream.bitrate > 0 ? max(32, Int((Double(stream.bitrate) / 1000.0).rounded())) : nil
+        return AudioFormatInfo(codec: codec, bitrateKbps: kbps, isOffline: false)
+    }
+
+    public static func offline(fileURL: URL) -> AudioFormatInfo {
+        let ext = fileURL.pathExtension.uppercased()
+        let codec = ext.isEmpty ? "OFFLINE" : ext
+        return AudioFormatInfo(codec: codec, bitrateKbps: nil, isOffline: true)
+    }
+}
+
 @MainActor
 public final class AudioPlayerManager: ObservableObject {
     @Published public private(set) var isPlaying: Bool = false
@@ -11,6 +59,7 @@ public final class AudioPlayerManager: ObservableObject {
     @Published public private(set) var position: TimeInterval = 0
     @Published public private(set) var duration: TimeInterval = 0
     @Published public private(set) var currentTrack: Track?
+    @Published public private(set) var currentAudioFormat: AudioFormatInfo?
     @Published public private(set) var lastError: String?
     @Published public var playbackRate: Float = 1.0
     @Published public var outputVolume: Float = 1.0
@@ -66,10 +115,13 @@ public final class AudioPlayerManager: ObservableObject {
         fetchArtworkIfNeeded(track: track, localCoverURL: localCoverURL)
 
         if let localFileURL {
+            currentAudioFormat = AudioFormatInfo.offline(fileURL: localFileURL)
             let item = AVPlayerItem(url: localFileURL)
             attachAndPlay(item: item, track: track)
             return
         }
+
+        currentAudioFormat = nil
 
         if isOffline {
             isBuffering = false
@@ -88,6 +140,7 @@ public final class AudioPlayerManager: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let elapsed = Date().timeIntervalSince(started)
                 onNetworkMetrics?(elapsed, true)
+                self.currentAudioFormat = AudioFormatInfo.from(stream: stream)
 
                 let asset: AVURLAsset
                 if stream.headers.isEmpty {
@@ -170,6 +223,7 @@ public final class AudioPlayerManager: ObservableObject {
         position = 0
         duration = 0
         currentTrack = nil
+        currentAudioFormat = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 

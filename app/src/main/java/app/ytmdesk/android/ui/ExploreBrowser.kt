@@ -32,6 +32,7 @@ internal fun ExploreBrowser(
     open: (MusicCollection) -> Unit,
     modifier: Modifier,
     compact: Boolean = false,
+    onOpenReels: (() -> Unit)? = null,
 ) {
     var page by remember(section) { mutableStateOf<CatalogPage?>(null) }
     var busy by remember(section) { mutableStateOf(true) }
@@ -61,7 +62,26 @@ internal fun ExploreBrowser(
 
     LaunchedEffect(section) { load() }
     Column(modifier) {
-        CatalogFilters(ExploreSection.entries, section, ExploreSection::title, compact = compact, select = select)
+        Row(
+            Modifier.fillMaxWidth().padding(end = if (compact) 10.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                CatalogFilters(ExploreSection.entries, section, ExploreSection::title, compact = compact, select = select)
+            }
+            if (onOpenReels != null) {
+                FilledTonalButton(
+                    onClick = onOpenReels,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(if (compact) 30.dp else 34.dp),
+                ) {
+                    PlayerIcon(Glyph.Reels, null, MaterialTheme.colorScheme.onSecondaryContainer, 15)
+                    Spacer(Modifier.width(5.dp))
+                    Text("刷歌发现", fontSize = 12.sp, maxLines = 1)
+                }
+            }
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(
             Modifier.weight(1f),

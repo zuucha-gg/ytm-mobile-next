@@ -100,14 +100,14 @@ internal fun AudioEffectsDialog(vm: DeskViewModel, remote: Boolean, close: () ->
                 Text(LocalDeskStrings.current("快捷音效预设"), fontWeight = FontWeight.SemiBold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     data class SoundPreset(val name: String, val spd: Float, val pit: Float, val rev: String)
-                    listOf(
-                        SoundPreset("原声", 1f, 0f, "off"),
-                        SoundPreset("Slowed + Reverb", 0.85f, -2f, "hall"),
-                        SoundPreset("Nightcore", 1.25f, 3f, "off"),
+                    val vibePresets = app.ytmdesk.android.playback.VibePreset.entries.map {
+                        SoundPreset(it.label, it.speed, it.pitchSemitones, it.reverbPreset)
+                    }
+                    (vibePresets + listOf(
                         SoundPreset("K歌 -2 Key", 1f, -2f, "room"),
                         SoundPreset("K歌 +2 Key", 1f, 2f, "room"),
                         SoundPreset("Live 大厅", 1f, 0f, "hall"),
-                    ).forEach { p ->
+                    )).forEach { p ->
                         val active = kotlin.math.abs(speed - p.spd) < 0.02f && kotlin.math.abs(pitch - p.pit) < 0.5f && reverb == p.rev
                         FilterChip(
                             selected = active,

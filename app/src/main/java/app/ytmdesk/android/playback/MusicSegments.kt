@@ -26,6 +26,46 @@ data class AudioQuality(
         sampleRate.takeIf { it > 0 }?.let { "${it / 1000.0} kHz" },
         channels.takeIf { it > 0 }?.let { "$it 声道" }
     ).joinToString(" · ")
+
+    fun compactPillLabel(isLocal: Boolean = false, isOffline: Boolean = false): String {
+        val rawCodec = codec.orEmpty().lowercase()
+        val shortCodec = when {
+            "opus" in rawCodec -> "OPUS"
+            "mp4a" in rawCodec || "aac" in rawCodec -> "AAC"
+            "flac" in rawCodec -> "FLAC"
+            "vorbis" in rawCodec -> "OGG"
+            "alac" in rawCodec -> "ALAC"
+            "mpeg" in rawCodec || "mp3" in rawCodec -> "MP3"
+            "wav" in rawCodec || "pcm" in rawCodec -> "WAV"
+            rawCodec.isNotBlank() -> rawCodec.removePrefix("audio/").substringBefore('.').uppercase()
+            else -> null
+        }
+        val effectiveBitrate = bitrate.takeIf { it > 0 } ?: averageBitrate.takeIf { it > 0 } ?: 0
+        val kbps = effectiveBitrate.takeIf { it > 0 }?.let { "${(it + 500) / 1000}k" }
+        val parts = buildList {
+            if (shortCodec != null) add(shortCodec)
+            if (kbps != null) add(kbps)
+            if (isLocal) add("LOCAL")
+            else if (isOffline) add("OFFLINE")
+        }
+        return parts.joinToString(" · ")
+    }
+}
+
+internal fun formatAudioGlassBadge(
+    quality: AudioQuality?,
+    trackId: String,
+    isOfflineCached: Boolean,
+): String? {
+    val isLocal = trackId.startsWith("local:")
+    val fromQuality = quality?.compactPillLabel(isLocal = isLocal, isOffline = isOfflineCached)
+        ?.takeIf { it.isNotBlank() }
+    if (fromQuality != null) return fromQuality
+    return when {
+        isLocal -> "LOCAL"
+        isOfflineCached -> "OFFLINE"
+        else -> null
+    }
 }
 
 internal class MusicSegments {

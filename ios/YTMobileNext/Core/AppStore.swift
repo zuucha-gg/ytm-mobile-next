@@ -26,6 +26,9 @@ public final class AppStore: ObservableObject {
     // MARK: - Published Playback State
 
     @Published public private(set) var currentTrack: Track?
+    @Published public private(set) var currentAudioFormat: AudioFormatInfo?
+    @Published public private(set) var bestPartSeconds: Double?
+    @Published public private(set) var isLoadingBestPart: Bool = false
     @Published public private(set) var isPlaying: Bool = false
     @Published public private(set) var isBuffering: Bool = false
     @Published public private(set) var position: TimeInterval = 0
@@ -104,6 +107,7 @@ public final class AppStore: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var lyricsTask: Task<Void, Never>?
+    private var bestPartTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var guestExpiryTask: Task<Void, Never>?
     private var recordedHistoryTrackId: String = ""
@@ -149,6 +153,7 @@ public final class AppStore: ObservableObject {
 
     private func bindSubsystems() {
         audio.$currentTrack.assign(to: &$currentTrack)
+        audio.$currentAudioFormat.assign(to: &$currentAudioFormat)
         audio.$isPlaying.assign(to: &$isPlaying)
         audio.$isBuffering.assign(to: &$isBuffering)
         audio.$position.assign(to: &$position)
@@ -173,6 +178,7 @@ public final class AppStore: ObservableObject {
             .sink { [weak self] track in
                 guard let self else { return }
                 self.syncDiscordRPC(track: track, useOverrideTrack: true)
+                self.prefetchBestPart(for: track)
             }
             .store(in: &cancellables)
 
@@ -546,6 +552,44 @@ public final class AppStore: ObservableObject {
     public func seek(to time: TimeInterval) {
         audio.seek(to: time)
         syncDiscordRPC(position: time)
+    }
+
+    private func prefetchBestPart(for track: Track?) {
+        bestPartTask?.cancel()
+        bestPartSeconds = nil
+        isLoadingBestPart = false
+        guard let track, !isOffline else { return }
+        let trackId = track.id
+        bestPartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let fetched = await self.client.fetchBestPartSeconds(videoId: trackId)
+            guard !Task.isCancelled, self.currentTrack?.id == trackId else { return }
+            self.bestPartSeconds = fetched
+        }
+    }
+
+    public func jumpToBestPart() async {
+        guard let track = currentTrack else { return }
+        let trackId = track.id
+        var target = bestPartSeconds
+        if target == nil && !isOffline {
+            isLoadingBestPart = true
+            let fetched = await client.fetchBestPartSeconds(videoId: trackId)
+            isLoadingBestPart = false
+            guard currentTrack?.id == trackId else { return }
+            if let fetched {
+                bestPartSeconds = fetched
+                target = fetched
+            }
+        }
+        let effectiveDur = duration > 0 ? duration : (track.durationSeconds ?? 180)
+        let resolved = target ?? TrackHighlightsService.fallbackBestPartSeconds(duration: effectiveDur)
+        let clamped = max(0, effectiveDur > 1 ? min(resolved, effectiveDur - 1) : resolved)
+        seek(to: clamped)
+        if !isPlaying {
+            audio.play()
+        }
+        showToast("\(t("player.best_part_jumped")) \(Formatters.duration(clamped))")
     }
 
     private func syncDiscordRPC(

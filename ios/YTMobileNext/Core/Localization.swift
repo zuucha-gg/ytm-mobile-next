@@ -146,6 +146,142 @@ public enum L10n {
             .ja: "Discord ステータス (RPC)",
             .ko: "Discord 활동 상태 (RPC)",
             .ms: "Discord Rich Presence"
+        ],
+        "player.best_part": [
+            .zhHans: "跳到高潮",
+            .zhHant: "跳到高潮",
+            .en: "Best Part",
+            .ja: "サビへジャンプ",
+            .ko: "하이라이트",
+            .ms: "Bahagian Terbaik"
+        ],
+        "player.best_part_jumped": [
+            .zhHans: "已跳至高潮",
+            .zhHant: "已跳至高潮",
+            .en: "Jumped to Best Part",
+            .ja: "サビにジャンプしました",
+            .ko: "하이라이트로 이동",
+            .ms: "Melompat ke Bahagian Terbaik"
+        ],
+        "vibe.section_title": [
+            .zhHans: "一键氛围预设",
+            .zhHant: "一鍵氛圍預設",
+            .en: "One-Tap Vibe Presets",
+            .ja: "ワンタップ雰囲気プリセット",
+            .ko: "원탭 분위기 프리셋",
+            .ms: "Praset Suasana Satu Ketik"
+        ],
+        "vibe.normal": [
+            .zhHans: "原声",
+            .zhHant: "原聲",
+            .en: "Normal",
+            .ja: "オリジナル",
+            .ko: "원본",
+            .ms: "Biasa"
+        ],
+        "vibe.slowed_reverb": [
+            .zhHans: "Slowed + Reverb",
+            .zhHant: "Slowed + Reverb",
+            .en: "Slowed + Reverb",
+            .ja: "Slowed + Reverb",
+            .ko: "Slowed + Reverb",
+            .ms: "Slowed + Reverb"
+        ],
+        "vibe.nightcore": [
+            .zhHans: "Nightcore",
+            .zhHant: "Nightcore",
+            .en: "Nightcore",
+            .ja: "Nightcore",
+            .ko: "Nightcore",
+            .ms: "Nightcore"
+        ],
+        "vibe.applied": [
+            .zhHans: "已切换氛围",
+            .zhHant: "已切換氛圍",
+            .en: "Vibe Applied",
+            .ja: "雰囲気を変更しました",
+            .ko: "분위기 적용됨",
+            .ms: "Suasana Digunakan"
+        ],
+        "reels.title": [
+            .zhHans: "刷歌发现流",
+            .zhHant: "刷歌發現流",
+            .en: "Music Reels",
+            .ja: "ミュージックリール",
+            .ko: "뮤직 릴스",
+            .ms: "Reels Muzik"
+        ],
+        "reels.subtitle": [
+            .zhHans: "上下滑动沉浸式发现好歌",
+            .zhHant: "上下滑動沉浸式發現好歌",
+            .en: "Swipe vertically to discover tracks",
+            .ja: "縦スワイプで新しい曲を発見",
+            .ko: "위아래로 스와이프해 음악 탐색",
+            .ms: "Leret menegak untuk temui lagu"
+        ],
+        "reels.open_player": [
+            .zhHans: "完整播放器",
+            .zhHant: "完整播放器",
+            .en: "Full Player",
+            .ja: "フルプレーヤー",
+            .ko: "전체 플레이어",
+            .ms: "Pemain Penuh"
+        ],
+        "reels.lyrics": [
+            .zhHans: "歌词",
+            .zhHant: "歌詞",
+            .en: "Lyrics",
+            .ja: "歌詞",
+            .ko: "가사",
+            .ms: "Lirik"
+        ],
+        "reels.no_lyrics": [
+            .zhHans: "暂无同步歌词",
+            .zhHant: "暫無同步歌詞",
+            .en: "No synced lyrics yet",
+            .ja: "同期歌詞がありません",
+            .ko: "동기화 가사 없음",
+            .ms: "Tiada lirik selaras"
+        ],
+        "reels.swipe_hint": [
+            .zhHans: "上下滑动切歌",
+            .zhHant: "上下滑動切歌",
+            .en: "Swipe up or down",
+            .ja: "上下スワイプで次へ",
+            .ko: "위아래로 스와이프",
+            .ms: "Leret atas atau bawah"
+        ],
+        "lt.chat_section": [
+            .zhHans: "房间实时聊天",
+            .zhHant: "房間即時聊天",
+            .en: "Live Room Chat",
+            .ja: "ルームチャット",
+            .ko: "실시간 채팅",
+            .ms: "Sembang Bilik Langsung"
+        ],
+        "lt.reactions": [
+            .zhHans: "快捷互动表情",
+            .zhHant: "快捷互動反應",
+            .en: "Quick Reactions",
+            .ja: "クイックリアクション",
+            .ko: "빠른 리액션",
+            .ms: "Reaksi Pantas"
+        ],
+        "lt.chat_placeholder": [
+            .zhHans: "发送消息到房间...",
+            .zhHant: "傳送訊息到房間...",
+            .en: "Send a message...",
+            .ja: "メッセージを送信...",
+            .ko: "메시지 보내기...",
+            .ms: "Hantar mesej..."
+        ],
+        "lt.chat_empty": [
+            .zhHans: "还没有消息，发句招呼或点个互动吧",
+            .zhHant: "還沒有訊息，打聲招呼或點個互動吧",
+            .en: "No messages yet. Say hi or send a reaction!",
+            .ja: "まだメッセージはありません",
+            .ko: "아직 메시지가 없습니다",
+            .ms: "Tiada mesej lagi. Hantar reaksi!"
         ]
     ]
 }

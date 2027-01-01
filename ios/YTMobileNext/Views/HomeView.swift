@@ -55,6 +55,12 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     NavigationLink {
+                        MusicReelsView()
+                    } label: {
+                        Image(systemName: "play.rectangle.on.rectangle.fill")
+                    }
+
+                    NavigationLink {
                         ExploreView()
                     } label: {
                         Image(systemName: "safari")

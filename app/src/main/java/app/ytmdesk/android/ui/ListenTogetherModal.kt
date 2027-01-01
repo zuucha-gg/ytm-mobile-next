@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.ytmdesk.android.connect.ListenTogetherState
+import app.ytmdesk.android.connect.LtQuickReaction
 import app.ytmdesk.android.connect.LtRole
 
 /**
@@ -47,6 +48,8 @@ internal fun ListenTogetherModal(
     onRequestSync: () -> Unit,
     onSetAutoApprove: (Boolean) -> Unit,
     onSetSyncVolume: (Boolean) -> Unit,
+    onSendChat: (String) -> Unit = {},
+    onSendReaction: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -360,7 +363,7 @@ internal fun ListenTogetherModal(
                             ) {
                                 val memberStrings = LocalDeskStrings.current
                                 val badge = buildString {
-                                    if (user.isHost) append("👑 ")
+                                    if (user.isHost) append("[${memberStrings("房主")}] ")
                                     append(user.username.ifBlank { memberStrings("听众") })
                                     if (user.userId == state.userId) append(memberStrings(" (我)"))
                                     if (!user.isConnected) append(memberStrings(" · 离线"))
@@ -370,6 +373,147 @@ internal fun ListenTogetherModal(
                                     TextButton(onClick = { onTransferHost(user.userId) }) { Text(LocalDeskStrings.current("设房主"), fontSize = 12.sp) }
                                     TextButton(onClick = { onKickUser(user.userId) }) { Text(LocalDeskStrings.current("移出"), fontSize = 12.sp) }
                                 }
+                            }
+                        }
+                    }
+
+                    // Quick Reactions bar (pure vector icons)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceContainer)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("快捷互动", fontSize = 12.sp, color = colors.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LtQuickReaction.entries.forEach { reaction ->
+                                val glyph = when (reaction) {
+                                    LtQuickReaction.FIRE -> Glyph.Flame
+                                    LtQuickReaction.HEART -> Glyph.HeartFilled
+                                    LtQuickReaction.CLAP -> Glyph.ThumbUp
+                                    LtQuickReaction.STAR -> Glyph.Sparkle
+                                }
+                                FilledTonalButton(
+                                    onClick = { onSendReaction(reaction.key) },
+                                    modifier = Modifier.weight(1f).height(34.dp),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    PlayerIcon(glyph, reaction.label, colors.primary, 15)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(reaction.label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (state.recentReactions.isNotEmpty()) {
+                            val reactionStrings = LocalDeskStrings.current
+                            val latest = state.recentReactions.takeLast(3).reversed()
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                latest.forEach { ev ->
+                                    val meta = LtQuickReaction.fromKey(ev.reactionKey)
+                                    val glyph = when (meta) {
+                                        LtQuickReaction.FIRE -> Glyph.Flame
+                                        LtQuickReaction.HEART -> Glyph.HeartFilled
+                                        LtQuickReaction.CLAP -> Glyph.ThumbUp
+                                        LtQuickReaction.STAR, null -> Glyph.Sparkle
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = colors.primaryContainer.copy(alpha = 0.7f),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            PlayerIcon(glyph, null, colors.onPrimaryContainer, 12)
+                                            Text(
+                                                "${ev.username.ifBlank { reactionStrings("听众") }} · ${reactionStrings(meta?.label ?: ev.reactionKey)}",
+                                                fontSize = 10.sp,
+                                                color = colors.onPrimaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Room Chat section
+                    var chatDraft by remember { mutableStateOf("") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceContainer)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PlayerIcon(Glyph.Chat, null, colors.onSurfaceVariant, 14)
+                            Text("房间聊天", fontSize = 12.sp, color = colors.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (state.chatMessages.isEmpty()) {
+                            Text("发一条消息和大家聊聊这首歌吧…", fontSize = 12.sp, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
+                        } else {
+                            val chatStrings = LocalDeskStrings.current
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                state.chatMessages.takeLast(6).forEach { msg ->
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "${msg.username.ifBlank { chatStrings("听众") }}:",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (msg.userId == state.userId) colors.primary else colors.secondary,
+                                        )
+                                        Text(
+                                            msg.text,
+                                            fontSize = 12.sp,
+                                            color = colors.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = chatDraft,
+                                onValueChange = { chatDraft = it.take(240) },
+                                placeholder = { Text("输入房间消息…", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            FilledIconButton(
+                                onClick = {
+                                    val text = chatDraft.trim()
+                                    if (text.isNotEmpty()) {
+                                        onSendChat(text)
+                                        chatDraft = ""
+                                    }
+                                },
+                                enabled = chatDraft.isNotBlank(),
+                            ) {
+                                PlayerIcon(Glyph.Send, "发送", colors.onPrimary, 18)
                             }
                         }
                     }

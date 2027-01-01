@@ -716,7 +716,24 @@ class PlaybackService : MediaLibraryService() {
                 ) {
                     if (skipToOfflinePlayable(direction = 1)) return
                 }
-                if (desk.quality.value?.trackId != mediaItem?.mediaId) desk.quality.value = null
+                if (desk.quality.value?.trackId != mediaItem?.mediaId) {
+                    val af = player.audioFormat
+                    val mid = mediaItem?.mediaId
+                    desk.quality.value = if (mid != null && af != null) {
+                        val stream = synchronized(streams) { streams[mid]?.second }
+                        AudioQuality(
+                            trackId = mid,
+                            codec = af.codecs ?: stream?.codecs ?: af.sampleMimeType ?: stream?.mimeType,
+                            bitrate = af.bitrate.takeIf { it > 0 } ?: stream?.bitrate ?: 0,
+                            sampleRate = af.sampleRate.takeIf { it > 0 } ?: stream?.sampleRate ?: 0,
+                            channels = af.channelCount,
+                            container = (stream?.mimeType ?: af.containerMimeType)?.substringBefore(';')?.trim(),
+                            averageBitrate = af.averageBitrate.takeIf { it > 0 } ?: 0,
+                            itag = stream?.itag ?: 0,
+                            contentLength = stream?.contentLengthBytes ?: 0L,
+                        )
+                    } else null
+                }
                 val nextId = mediaItem?.mediaId
                 val nextArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
                 val nextArtwork = desk.resolveCoverUri(

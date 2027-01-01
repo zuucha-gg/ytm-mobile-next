@@ -481,6 +481,15 @@ class YouTubeGateway internal constructor(
         }.getOrDefault("")
     }
 
+    internal suspend fun fetchBestPartSeconds(videoId: String, durationMs: Long = 0L): Double? =
+        TrackHighlights.fetchBestPartSeconds(
+            videoId = videoId,
+            durationMs = durationMs,
+            httpClient = webHttp,
+            hl = api.locale.hl,
+            gl = api.locale.gl,
+        )
+
     internal suspend fun comments(id: String, newestFirst: Boolean = false): CommentsPage =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(id.matches(Regex("[A-Za-z0-9_-]{11}"))) { "当前曲目暂不支持留言加载" }

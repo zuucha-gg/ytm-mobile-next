@@ -45,6 +45,33 @@ data class LtPendingSuggestion(
     val track: LtTrackInfo,
 )
 
+data class LtChatMessage(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val text: String,
+    val timestampMs: Long,
+)
+
+data class LtReactionEvent(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val reactionKey: String,
+    val timestampMs: Long,
+)
+
+enum class LtQuickReaction(val key: String, val label: String) {
+    FIRE("fire", "燃起来"),
+    HEART("heart", "喜欢"),
+    CLAP("clap", "鼓掌"),
+    STAR("star", "惊艳");
+
+    companion object {
+        fun fromKey(key: String): LtQuickReaction? = entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
+    }
+}
+
 enum class LtRole { NONE, HOST, GUEST }
 
 data class ListenTogetherState(
@@ -70,6 +97,8 @@ data class ListenTogetherState(
     val waitingApproval: Boolean = false,
     val error: String = "",
     val statusMessage: String = "",
+    val chatMessages: List<LtChatMessage> = emptyList(),
+    val recentReactions: List<LtReactionEvent> = emptyList(),
 )
 
 data class LtSyncCommand(
@@ -239,6 +268,64 @@ object ListenTogetherProtocol {
             }
         }
         return LtUserInfo(uid, name, isHost, connected)
+    }
+
+    fun encodeChat(id: String, userId: String, username: String, text: String, timestampMs: Long): ByteArray =
+        Writer().apply {
+            string(1, id)
+            string(2, userId)
+            string(3, username)
+            string(4, text)
+            int64(5, timestampMs)
+        }.toByteArray()
+
+    fun decodeChat(bytes: ByteArray): LtChatMessage {
+        var id = ""; var uid = ""; var uname = ""; var text = ""; var ts = 0L
+        Reader(bytes).readFields { f, _, v, b, _ ->
+            when (f) {
+                1 -> id = b?.toString(Charsets.UTF_8).orEmpty()
+                2 -> uid = b?.toString(Charsets.UTF_8).orEmpty()
+                3 -> uname = b?.toString(Charsets.UTF_8).orEmpty()
+                4 -> text = b?.toString(Charsets.UTF_8).orEmpty()
+                5 -> ts = v
+            }
+        }
+        return LtChatMessage(
+            id = id.ifBlank { "${uid}_${ts}" },
+            userId = uid,
+            username = uname,
+            text = text,
+            timestampMs = if (ts > 0L) ts else System.currentTimeMillis(),
+        )
+    }
+
+    fun encodeReaction(id: String, userId: String, username: String, reactionKey: String, timestampMs: Long): ByteArray =
+        Writer().apply {
+            string(1, id)
+            string(2, userId)
+            string(3, username)
+            string(4, reactionKey)
+            int64(5, timestampMs)
+        }.toByteArray()
+
+    fun decodeReaction(bytes: ByteArray): LtReactionEvent {
+        var id = ""; var uid = ""; var uname = ""; var key = ""; var ts = 0L
+        Reader(bytes).readFields { f, _, v, b, _ ->
+            when (f) {
+                1 -> id = b?.toString(Charsets.UTF_8).orEmpty()
+                2 -> uid = b?.toString(Charsets.UTF_8).orEmpty()
+                3 -> uname = b?.toString(Charsets.UTF_8).orEmpty()
+                4 -> key = b?.toString(Charsets.UTF_8).orEmpty()
+                5 -> ts = v
+            }
+        }
+        return LtReactionEvent(
+            id = id.ifBlank { "${uid}_${key}_${ts}" },
+            userId = uid,
+            username = uname,
+            reactionKey = key,
+            timestampMs = if (ts > 0L) ts else System.currentTimeMillis(),
+        )
     }
 
     data class DecodedRoomState(
@@ -455,6 +542,38 @@ class ListenTogetherController(private val scope: CoroutineScope) {
     fun rejectSuggestion(suggestionId: String) {
         sendRaw("reject_suggestion", ListenTogetherProtocol.Writer().apply { string(1, suggestionId); string(2, "已忽略") }.toByteArray())
         mutable.update { st -> st.copy(pendingSuggestions = st.pendingSuggestions.filterNot { it.suggestionId == suggestionId }) }
+    }
+
+    fun sendChatMessage(text: String) {
+        val trimmed = text.trim().take(240)
+        if (trimmed.isEmpty() || mutable.value.role == LtRole.NONE) return
+        val st = mutable.value
+        val now = System.currentTimeMillis()
+        val myName = st.users.firstOrNull { it.userId == st.userId }?.username?.ifBlank { localUsername } ?: localUsername
+        val msgId = "${st.userId}_${now}"
+        val payload = ListenTogetherProtocol.encodeChat(msgId, st.userId, myName.ifBlank { "听众" }, trimmed, now)
+        sendRaw("chat", payload)
+        val msg = LtChatMessage(msgId, st.userId, myName.ifBlank { "听众" }, trimmed, now)
+        mutable.update { cur ->
+            val updated = (cur.chatMessages.filterNot { it.id == msg.id } + msg).takeLast(80)
+            cur.copy(chatMessages = updated)
+        }
+    }
+
+    fun sendReaction(reactionKey: String) {
+        val cleanKey = reactionKey.trim().lowercase()
+        if (cleanKey.isEmpty() || mutable.value.role == LtRole.NONE) return
+        val st = mutable.value
+        val now = System.currentTimeMillis()
+        val myName = st.users.firstOrNull { it.userId == st.userId }?.username?.ifBlank { localUsername } ?: localUsername
+        val evId = "${st.userId}_${cleanKey}_${now}"
+        val payload = ListenTogetherProtocol.encodeReaction(evId, st.userId, myName.ifBlank { "听众" }, cleanKey, now)
+        sendRaw("reaction", payload)
+        val ev = LtReactionEvent(evId, st.userId, myName.ifBlank { "听众" }, cleanKey, now)
+        mutable.update { cur ->
+            val updated = (cur.recentReactions.filterNot { it.id == ev.id } + ev).takeLast(12)
+            cur.copy(recentReactions = updated)
+        }
     }
 
     fun requestSync() {
@@ -1020,6 +1139,24 @@ class ListenTogetherController(private val scope: CoroutineScope) {
                 var sid = ""
                 r.readFields { f, _, _, b, _ -> if (f == 1) sid = b?.toString(Charsets.UTF_8).orEmpty() }
                 mutable.update { st -> st.copy(pendingSuggestions = st.pendingSuggestions.filterNot { it.suggestionId == sid }) }
+            }
+            "chat", "chat_message" -> {
+                val msg = ListenTogetherProtocol.decodeChat(payload)
+                if (msg.text.isNotBlank()) {
+                    mutable.update { st ->
+                        if (st.chatMessages.any { it.id == msg.id }) st
+                        else st.copy(chatMessages = (st.chatMessages + msg).takeLast(80))
+                    }
+                }
+            }
+            "reaction", "quick_reaction" -> {
+                val ev = ListenTogetherProtocol.decodeReaction(payload)
+                if (ev.reactionKey.isNotBlank()) {
+                    mutable.update { st ->
+                        if (st.recentReactions.any { it.id == ev.id }) st
+                        else st.copy(recentReactions = (st.recentReactions + ev).takeLast(12))
+                    }
+                }
             }
         }
     }

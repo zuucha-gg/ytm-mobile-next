@@ -943,6 +943,18 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     internal fun setAudioEffects(speed: Float, pitch: Float, reverb: String) {
         preferences.update { it.copy(playbackSpeed = speed, playbackPitch = pitch, reverbPreset = reverb) }
     }
+    internal fun applyVibePreset(preset: app.ytmdesk.android.playback.VibePreset) {
+        setAudioEffects(preset.speed, preset.pitchSemitones, preset.reverbPreset)
+    }
+    internal suspend fun fetchBestPartSeconds(videoId: String, durationMs: Long = state.value.duration): Double? =
+        gateway.fetchBestPartSeconds(videoId, durationMs)
+    private val likedReelIdsMutable = MutableStateFlow<Set<String>>(emptySet())
+    internal val likedReelIds = likedReelIdsMutable.asStateFlow()
+    internal fun toggleReelLike(trackId: String): Boolean {
+        val nextLiked = trackId !in likedReelIdsMutable.value
+        likedReelIdsMutable.update { cur -> if (nextLiked) cur + trackId else cur - trackId }
+        return nextLiked
+    }
     internal fun resetAudioEffects() = preferences.update {
         it.copy(
             playbackSpeed = 1f,
@@ -2100,6 +2112,8 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         enqueueNext(Track(track.id, track.title.ifBlank { track.id }, track.artist, art))
     }
     fun ltRejectSuggestion(suggestionId: String) = listenTogetherController.rejectSuggestion(suggestionId)
+    fun ltSendChat(text: String) = listenTogetherController.sendChatMessage(text)
+    fun ltSendReaction(reactionKey: String) = listenTogetherController.sendReaction(reactionKey)
 
     private fun broadcastListenTogetherFull(action: String) {
         val cur = state.value

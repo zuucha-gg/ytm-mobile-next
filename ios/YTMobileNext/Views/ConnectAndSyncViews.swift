@@ -162,83 +162,214 @@ struct ListenTogetherView: View {
     @ObservedObject var client: ListenTogetherClient
 
     @State private var roomCodeInput: String = ""
+    @State private var chatInput: String = ""
 
     var body: some View {
         let palette = store.theme.palette
 
-        List {
-            Section("同步服务器与昵称") {
-                TextField("同步服务地址（如 http://192.168.1.100:9863）", text: $client.serverURL)
-                    .keyboardType(.URL)
-                    .autocorrectionDisabled()
-                TextField("我的昵称", text: $client.displayName)
-            }
-            .listRowBackground(palette.surface)
-
-            Section("一起听房间") {
-                HStack {
-                    Label(client.statusText, systemImage: client.isInRoom ? "person.2.wave.2.fill" : "person.2")
-                        .foregroundStyle(client.isInRoom ? palette.tertiary : palette.textSecondary)
+        ZStack(alignment: .bottomTrailing) {
+            List {
+                Section("同步服务器与昵称") {
+                    TextField("同步服务地址（如 http://192.168.1.100:9863）", text: $client.serverURL)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                    TextField("我的昵称", text: $client.displayName)
                 }
+                .listRowBackground(palette.surface)
 
-                if client.isInRoom {
+                Section("一起听房间") {
                     HStack {
-                        Text("房间号")
-                            .foregroundStyle(palette.textSecondary)
-                        Spacer()
-                        Text(client.roomState.roomCode)
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(palette.primary)
+                        Label(client.statusText, systemImage: client.isInRoom ? "person.2.wave.2.fill" : "person.2")
+                            .foregroundStyle(client.isInRoom ? palette.tertiary : palette.textSecondary)
                     }
 
-                    if !client.roomState.trackTitle.isEmpty {
+                    if client.isInRoom {
                         HStack {
-                            Text("当前同步曲目")
+                            Text("房间号")
                                 .foregroundStyle(palette.textSecondary)
                             Spacer()
-                            Text(client.roomState.trackTitle)
-                                .font(.caption)
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
+                            Text(client.roomState.roomCode)
+                                .font(.headline.monospacedDigit())
+                                .foregroundStyle(palette.primary)
                         }
-                    }
 
-                    Button(role: .destructive) {
-                        client.leaveRoom()
-                    } label: {
-                        Label("离开房间", systemImage: "rectangle.portrait.and.arrow.right")
-                    }
-                } else {
-                    Button {
-                        Task {
-                            await client.hostRoom(
-                                currentTrack: store.currentTrack,
-                                position: store.position,
-                                isPlaying: store.isPlaying
-                            )
+                        if !client.roomState.trackTitle.isEmpty {
+                            HStack {
+                                Text("当前同步曲目")
+                                    .foregroundStyle(palette.textSecondary)
+                                Spacer()
+                                Text(client.roomState.trackTitle)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                            }
                         }
-                    } label: {
-                        Label("创建并主持房间", systemImage: "plus.circle.fill")
-                            .foregroundStyle(palette.primary)
-                    }
 
-                    HStack {
-                        TextField("输入 6 位房间号", text: $roomCodeInput)
-                            .keyboardType(.numberPad)
-                        Button("加入") {
-                            Task { await client.joinRoom(code: roomCodeInput) }
+                        Button(role: .destructive) {
+                            client.leaveRoom()
+                        } label: {
+                            Label("离开房间", systemImage: "rectangle.portrait.and.arrow.right")
                         }
-                        .disabled(roomCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        Button {
+                            Task {
+                                await client.hostRoom(
+                                    currentTrack: store.currentTrack,
+                                    position: store.position,
+                                    isPlaying: store.isPlaying
+                                )
+                            }
+                        } label: {
+                            Label("创建并主持房间", systemImage: "plus.circle.fill")
+                                .foregroundStyle(palette.primary)
+                        }
+
+                        HStack {
+                            TextField("输入 6 位房间号", text: $roomCodeInput)
+                                .keyboardType(.numberPad)
+                            Button("加入") {
+                                Task { await client.joinRoom(code: roomCodeInput) }
+                            }
+                            .disabled(roomCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
                     }
                 }
+                .listRowBackground(palette.surface)
+
+                if client.isInRoom {
+                    Section(store.t("lt.reactions")) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(ListenTogetherReaction.allCases) { reaction in
+                                    Button {
+                                        Task { await client.sendReaction(reaction) }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: reaction.symbolName)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(palette.primary)
+                                            Text(reaction.label)
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(palette.textPrimary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            Capsule().fill(palette.surfaceVariant)
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(palette.outline.opacity(0.5), lineWidth: 0.6)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .listRowBackground(palette.surface)
+
+                    Section(store.t("lt.chat_section")) {
+                        if client.chatMessages.isEmpty {
+                            Text(store.t("lt.chat_empty"))
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        } else {
+                            ForEach(client.chatMessages.suffix(25)) { msg in
+                                HStack(alignment: .top, spacing: 8) {
+                                    if msg.isReaction, let sym = msg.reactionSymbol {
+                                        Image(systemName: sym)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(palette.primary)
+                                            .frame(width: 22)
+                                    } else {
+                                        Image(systemName: "bubble.left.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.textSecondary)
+                                            .frame(width: 22)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(msg.sender)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(palette.primary)
+                                            Spacer()
+                                            Text(Date(timeIntervalSince1970: msg.timestamp), style: .time)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(palette.textSecondary)
+                                        }
+                                        Text(msg.text)
+                                            .font(.subheadline)
+                                            .foregroundStyle(palette.textPrimary)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            TextField(store.t("lt.chat_placeholder"), text: $chatInput)
+                                .submitLabel(.send)
+                                .onSubmit {
+                                    sendCurrentChat()
+                                }
+                            Button {
+                                sendCurrentChat()
+                            } label: {
+                                Image(systemName: "paperplane.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(
+                                        chatInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                            ? palette.textSecondary
+                                            : palette.primary
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(chatInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .listRowBackground(palette.surface)
+                }
             }
-            .listRowBackground(palette.surface)
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.background.ignoresSafeArea())
+
+            if !client.activeReactionBursts.isEmpty {
+                VStack(alignment: .trailing, spacing: 8) {
+                    ForEach(client.activeReactionBursts) { burst in
+                        HStack(spacing: 6) {
+                            Image(systemName: burst.symbolName)
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(palette.primary)
+                            Text(burst.sender)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.outline.opacity(0.6), lineWidth: 0.7))
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.6).combined(with: .opacity).combined(with: .move(edge: .bottom)),
+                            removal: .opacity.combined(with: .move(edge: .top))
+                        ))
+                    }
+                }
+                .padding(.trailing, 18)
+                .padding(.bottom, 24)
+                .allowsHitTesting(false)
+                .animation(.spring(response: 0.35, dampingFraction: 0.72), value: client.activeReactionBursts)
+            }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
         .navigationTitle("一起听 (Listen Together)")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func sendCurrentChat() {
+        let text = chatInput
+        chatInput = ""
+        Task { await client.sendChatMessage(text) }
     }
 }
 

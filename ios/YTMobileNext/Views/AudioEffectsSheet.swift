@@ -16,6 +16,7 @@ struct AudioEffectsSheet: View {
 
         NavigationStack {
             List {
+                vibePresetsSection(palette: palette)
                 eqSection(palette: palette)
                 playbackEffectsSection(palette: palette)
                 sleepTimerSection(palette: palette)
@@ -44,6 +45,47 @@ struct AudioEffectsSheet: View {
                 }
             }
         }
+    }
+
+    private func vibePresetsSection(palette: ThemePalette) -> some View {
+        Section(store.t("vibe.section_title")) {
+            HStack(spacing: 10) {
+                ForEach(VibePreset.allCases) { vibe in
+                    let isSelected = effects.activeVibe == vibe
+                    Button {
+                        effects.applyVibePreset(vibe)
+                        store.showToast("\(store.t("vibe.applied")): \(store.t(vibe.localizationKey))")
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: vibe.iconName)
+                                .font(.system(size: 18, weight: .semibold))
+                            Text(store.t(vibe.localizationKey))
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Text(String(format: "%.2gx", vibe.speed))
+                                .font(.caption2.monospacedDigit())
+                                .opacity(0.8)
+                        }
+                        .foregroundStyle(isSelected ? palette.onPrimary : palette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isSelected ? palette.primary : palette.surfaceVariant)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(isSelected ? palette.primary : palette.outline.opacity(0.45), lineWidth: 0.8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .listRowBackground(palette.surface)
     }
 
     private func eqSection(palette: ThemePalette) -> some View {

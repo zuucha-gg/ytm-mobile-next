@@ -43,6 +43,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,6 +122,9 @@ import app.ytmdesk.android.ui.DeskContextMenuSheet
 import app.ytmdesk.android.ui.DiagnosticLogsDialog
 import app.ytmdesk.android.ui.FloatingWindowsSettingsGroup
 import app.ytmdesk.android.ui.ListenTogetherModal
+import app.ytmdesk.android.ui.MusicReelsSheet
+import app.ytmdesk.android.playback.VibePreset
+import app.ytmdesk.android.playback.formatAudioGlassBadge
 import app.ytmdesk.android.ui.LocalContextMenu
 import app.ytmdesk.android.ui.NeteaseLinkSection
 import app.ytmdesk.android.ui.SimilarTracksDialog
@@ -373,6 +377,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
     val connectHost by vm.connectHost.collectAsStateWithLifecycle()
     val listenTogether by vm.listenTogether.collectAsStateWithLifecycle()
     var showListenTogether by rememberSaveable { mutableStateOf(false) }
+    var showMusicReels by rememberSaveable { mutableStateOf(false) }
     var contextTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
     var contextSimilarTrack by remember { mutableStateOf<Track?>(null) }
     var contextCommentsTrack by remember { mutableStateOf<Track?>(null) }
@@ -748,6 +753,7 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             }
             else {
                 val profile by vm.accountProfile.collectAsStateWithLifecycle()
+                PlayerButton(Glyph.Reels, "刷歌发现", Ink) { showMusicReels = true }
                 PlayerButton(Glyph.Group, "共同收听",
                     if (listenTogether.role != app.ytmdesk.android.connect.LtRole.NONE) colors.primary else Ink,
                     active = listenTogether.role != app.ytmdesk.android.connect.LtRole.NONE) { showListenTogether = true }
@@ -1158,7 +1164,8 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
         } else if (route == "tab:explore") {
             ExploreBrowser(vm, exploreSection, { exploreSection = it }, play = { track, _ ->
                 if (state.ready && (!devices.busy || devices.selectingTrack)) vm.playRelated(track)
-            }, open = openCollection, modifier = Modifier.weight(1f), compact = compactLandscape)
+            }, open = openCollection, modifier = Modifier.weight(1f), compact = compactLandscape,
+                onOpenReels = { showMusicReels = true })
         } else {
             if (onHome) HomeSearchBar(
                 query,
@@ -1874,7 +1881,19 @@ private fun DeskApp(theme: DeskTheme, setTheme: (DeskTheme) -> Unit, language: D
             onRequestSync = vm::ltRequestSync,
             onSetAutoApprove = vm::ltSetAutoApprove,
             onSetSyncVolume = vm::ltSetSyncVolume,
+            onSendChat = vm::ltSendChat,
+            onSendReaction = vm::ltSendReaction,
             onDismiss = { showListenTogether = false },
+        )
+    }
+    if (showMusicReels) {
+        MusicReelsSheet(
+            vm = vm,
+            onOpenFullPlayer = {
+                showMusicReels = false
+                if (state.current != null) expanded = true
+            },
+            onDismiss = { showMusicReels = false },
         )
     }
     if (settings) DeskSettingsPage(vm, theme, setTheme, devices.connected != null, language, selectLanguage, verifyBetter, close = { settings = false },
@@ -3391,6 +3410,8 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
     var showSimilar by remember { mutableStateOf(false) }
     var showEffects by remember { mutableStateOf(false) }
     var showLyricsManager by remember { mutableStateOf(false) }
+    var bestPartLoading by remember(track.id) { mutableStateOf(false) }
+    val nowPlayingScope = rememberCoroutineScope()
     var mvRequested by remember(track.id) { mutableStateOf(false) }
     var mvFullscreen by remember(track.id) { mutableStateOf(false) }
     LaunchedEffect(track.id, options.preferVideo, mvRequested) {
@@ -3479,17 +3500,68 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
                     }
                 }
             } else {
-                @OptIn(ExperimentalFoundationApi::class)
+                var coverDragX by remember(track.id) { mutableFloatStateOf(0f) }
+                val animatedCoverDragX by animateFloatAsState(
+                    targetValue = coverDragX.coerceIn(-140f, 140f),
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                    label = "cover_swipe_offset",
+                )
+                var seekBadgeDir by remember(track.id) { mutableIntStateOf(0) }
+                var seekBadgeNonce by remember(track.id) { mutableIntStateOf(0) }
+                LaunchedEffect(seekBadgeNonce) {
+                    if (seekBadgeNonce > 0) {
+                        kotlinx.coroutines.delay(850L)
+                        seekBadgeDir = 0
+                    }
+                }
                 Box(
                     Modifier.fillMaxWidth()
                         .then(if (isImmersive) Modifier.clip(frame) else Modifier.clip(frame).deskGradient(theme).border(1.dp, if (isExpressive) colors.primary.copy(alpha = .38f) else colors.outlineVariant, frame))
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                ctxMenu.openTrack(track, state.index.takeIf { it >= 0 && devices.connected == null })
-                            },
-                        )
+                        .pointerInput(track.id, devices.busy) {
+                            var totalDrag = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onDragCancel = { totalDrag = 0f; coverDragX = 0f },
+                                onDragEnd = {
+                                    if (!devices.busy) {
+                                        if (totalDrag < -140f) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            vm.next()
+                                        } else if (totalDrag > 140f) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            vm.previous()
+                                        }
+                                    }
+                                    totalDrag = 0f
+                                    coverDragX = 0f
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    totalDrag += dragAmount
+                                    coverDragX = totalDrag * 0.45f
+                                },
+                            )
+                        }
+                        .pointerInput(track.id, state.position, state.duration, devices.busy) {
+                            detectTapGestures(
+                                onDoubleTap = { offset ->
+                                    if (devices.busy || state.duration <= 0L) return@detectTapGestures
+                                    val forward = offset.x >= size.width / 2f
+                                    val targetMs = if (forward) {
+                                        (state.position + 10_000L).coerceAtMost(state.duration)
+                                    } else {
+                                        (state.position - 10_000L).coerceAtLeast(0L)
+                                    }
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    vm.seek(targetMs)
+                                    seekBadgeDir = if (forward) 1 else -1
+                                    seekBadgeNonce++
+                                },
+                                onLongPress = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    ctxMenu.openTrack(track, state.index.takeIf { it >= 0 && devices.connected == null })
+                                },
+                            )
+                        }
                         .padding(if (isImmersive) 0.dp else 18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -3514,10 +3586,40 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
                                 .graphicsLayer {
                                     scaleX = artworkPulse
                                     scaleY = artworkPulse
+                                    translationX = animatedCoverDragX
                                 }
                                 .shadow(if (isExpressive) 18.dp else 12.dp, RoundedCornerShape(options.cornerRadiusDp.dp)),
                             corner = if (isImmersive) 18 else options.cornerRadiusDp,
                         )
+                    }
+                    if (seekBadgeDir != 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.68f),
+                            modifier = Modifier
+                                .align(if (seekBadgeDir < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                                .padding(horizontal = 24.dp)
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                PlayerIcon(
+                                    if (seekBadgeDir < 0) Glyph.Rewind10 else Glyph.Forward10,
+                                    null,
+                                    Color.White,
+                                    18,
+                                )
+                                RawText(
+                                    if (seekBadgeDir < 0) "-10s" else "+10s",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3562,14 +3664,92 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
                 if (devices.connected == null && !track.id.startsWith("local:")) PlayerButton(if (saved) Glyph.Check else Glyph.Download, if (saved) "已下载" else "下载歌曲",
                     if (saved) Accent else Muted, !saved && state.downloading == null, onClick = vm::downloadCurrent)
             }
-            if (!compact) {
-                val quality = (if (devices.connected == null) localQuality else state.remoteQuality)?.takeIf { it.trackId == track.id }
-                quality?.description()?.takeIf { it.isNotBlank() }?.let {
-                    Text("$it · 详情", color = colors.secondary, fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 8.dp).clip(CircleShape)
-                            .background(colors.secondaryContainer)
-                            .clickable { showQualityDetail = true }
-                            .padding(horizontal = 10.dp, vertical = 4.dp))
+            val activeQuality = (if (devices.connected == null) localQuality else state.remoteQuality)?.takeIf { it.trackId == track.id }
+            val isSavedOffline = state.downloads.any { it.id == track.id }
+            val formatBadge = formatAudioGlassBadge(activeQuality, track.id, isOfflineCached = isSavedOffline)
+            if (formatBadge != null || state.duration > 0L) {
+                FlowRow(
+                    modifier = Modifier.padding(top = if (compact) 4.dp else 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (formatBadge != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.surfaceVariant.copy(alpha = 0.62f),
+                            modifier = Modifier
+                                .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), CircleShape)
+                                .clip(CircleShape)
+                                .clickable(enabled = activeQuality != null) { showQualityDetail = true },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                PlayerIcon(Glyph.Waveform, null, colors.primary, 13)
+                                RawText(
+                                    text = formatBadge,
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = if (compact) 10.sp else 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (state.duration > 0L && !devices.busy) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.primaryContainer.copy(alpha = 0.68f),
+                            modifier = Modifier
+                                .border(1.dp, colors.primary.copy(alpha = 0.38f), CircleShape)
+                                .clip(CircleShape)
+                                .clickable(enabled = !bestPartLoading) {
+                                    bestPartLoading = true
+                                    nowPlayingScope.launch {
+                                        try {
+                                            val secs = vm.fetchBestPartSeconds(track.id, state.duration)
+                                            if (secs != null && secs >= 0.0) {
+                                                val targetMs = (secs * 1000.0).toLong().coerceIn(0L, state.duration.coerceAtLeast(1L))
+                                                vm.seek(targetMs)
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "${strings("已跳至高潮")} ${time(targetMs)}",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        } finally {
+                                            bestPartLoading = false
+                                        }
+                                    }
+                                },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (bestPartLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = colors.onPrimaryContainer,
+                                    )
+                                } else {
+                                    PlayerIcon(Glyph.Sparkle, null, colors.onPrimaryContainer, 13)
+                                }
+                                Text(
+                                    text = "跳到高潮",
+                                    color = colors.onPrimaryContainer,
+                                    fontSize = if (compact) 10.sp else 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (state.downloading != null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
@@ -3602,6 +3782,15 @@ private fun NowPlaying(state: DeskState, vm: DeskViewModel, theme: DeskTheme, mo
         } }
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                VibePreset.entries.forEach { preset ->
+                    val active = preset.matches(options.playbackSpeed, options.playbackPitch, options.reverbPreset)
+                    FilterChip(
+                        selected = active,
+                        onClick = { vm.applyVibePreset(preset) },
+                        shape = RoundedCornerShape(999.dp),
+                        label = { Text(preset.label, fontSize = 12.sp) },
+                    )
+                }
                 OutlinedButton(onClick = { showSimilar = true }) { Text("相似歌曲") }
                 OutlinedButton(onClick = { showComments = true }) { Text("留言") }
                 OutlinedButton(onClick = { showEffects = true }) {

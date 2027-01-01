@@ -36,6 +36,7 @@ public actor YTMClient {
     private var cookie: String
     private var authUser: String
     private var visitorData: String?
+    private let highlightsService = TrackHighlightsService()
 
     public init() {
         let savedProxy: ProxyConfig
@@ -679,6 +680,10 @@ public actor YTMClient {
     public func resolveAudioStreamURL(videoId: String, lowBitrate: Bool = false) async throws -> URL {
         let stream = try await resolveAudioStream(videoId: videoId, lowBitrate: lowBitrate)
         return stream.url
+    }
+
+    public func fetchBestPartSeconds(videoId: String) async -> Double? {
+        await highlightsService.fetchBestPartSeconds(videoId: videoId)
     }
 
     // MARK: - InnerTube Networking
